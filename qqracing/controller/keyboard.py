@@ -60,6 +60,7 @@ SCAN: dict[str, tuple[int, bool]] = {
     "E": (0x12, False),
     "TAB": (0x0F, False),
     "F1": (0x3B, False),
+    "R": (0x13, False),
 }
 
 

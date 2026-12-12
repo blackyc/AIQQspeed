@@ -62,6 +62,9 @@ def run_once(net, dev, ck, cap, bridge, out: Path, secs: float, save_hz: float,
     timer = LapTimer.load()
     hold: list[str] = []
     last_send = 0.0
+    prev_img = None
+    still_since = 0.0
+    resets = 0
     n = 0
     next_shot = 0.0
     t0 = time.time()
@@ -79,6 +82,23 @@ def run_once(net, dev, ck, cap, bridge, out: Path, secs: float, save_hz: float,
         if state == "wait":
             time.sleep(0.01)
             continue
+
+        # 卡墙判定：画面几乎不动持续 2.5s -> 按 R 复位到地图中间
+        gimg = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        if prev_img is not None and prev_img.shape == gimg.shape:
+            if float(cv2.absdiff(gimg, prev_img).mean()) < 1.2:
+                if still_since == 0.0:
+                    still_since = time.monotonic()
+                elif time.monotonic() - still_since > 2.5:
+                    bridge.release()
+                    bridge.tap("R", 0.06)
+                    resets += 1
+                    still_since = 0.0
+                    print(f"  [复位] 卡墙 {resets} 次")
+                    time.sleep(0.6)
+            else:
+                still_since = 0.0
+        prev_img = gimg
 
         x = np.concatenate(
             [cv2.cvtColor(cv2.resize(f, (w, h), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2RGB)
@@ -108,7 +128,8 @@ def run_once(net, dev, ck, cap, bridge, out: Path, secs: float, save_hz: float,
         bridge.release()
     except Exception:  # noqa: BLE001
         pass
-    return {"lap": timer.lap_time, "raw": timer.raw, "frames": n, "secs": round(time.time() - t0, 1)}
+    return {"lap": timer.lap_time, "raw": timer.raw, "frames": n,
+            "secs": round(time.time() - t0, 1), "resets": resets}
 
 
 def main() -> None:
@@ -211,7 +232,7 @@ def main() -> None:
                            window.find_window())
             lap = res["lap"]
             print(f"圈速 {lap if lap is None else round(lap, 2)}s | 原始 {res['raw']}s | "
-                  f"帧 {res['frames']} | 用时 {res['secs']}s")
+                  f"帧 {res['frames']} | 用时 {res['secs']}s | 复位 {res.get('resets', 0)}次")
 
             keep = lap is not None and (best.get("best") is None or lap <= best["best"] + a.relax)
             if keep:
@@ -226,18 +247,23 @@ def main() -> None:
                 print("[删除] 未达标，帧已清空（只留经验计数）")
 
             # 回到房间：ESC -> 离开 -> 确定
-            for _ in range(3):
+            b.release()
+            b.tap("ESC", 0.08)
+            time.sleep(1.2)
+            b.click(764, 403)      # 离开比赛
+            time.sleep(1.2)
+            b.click(543, 505)      # 确定
+            time.sleep(4.0)        # 回房间要时间，判太早会重复退出->掉回大厅
+            fr = cap.latest()
+            if fr and race_score(fr[-1]) > 0.5:
+                print("[警告] 仍在比赛中，再退一次")
                 b.release()
                 b.tap("ESC", 0.08)
-                time.sleep(0.9)
+                time.sleep(1.2)
                 b.click(764, 403)
-                time.sleep(0.9)
+                time.sleep(1.2)
                 b.click(543, 505)
-                time.sleep(2.0)
-                fr = cap.latest()
-                if fr and race_score(fr[-1]) < 0.5:
-                    break
-            time.sleep(1.0)
+                time.sleep(3.0)
             b.clear_stop()
 
             if kept and len(kept) % a.retrain_after == 0:
