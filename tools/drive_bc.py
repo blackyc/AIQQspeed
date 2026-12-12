@@ -32,26 +32,44 @@ DATA = ROOT / "data"
 
 
 class Capture:
-    """独立线程读 vcam，只保留最近 3 帧（不阻塞主循环）。"""
+    """采集线程：**在同一个线程内打开并读取** vcam。
+
+    DirectShow 设备是线程亲和的：在一个线程 open、另一个线程 read 会直接阻塞。
+    所以在 _loop 内部创建 ObsGrabber，避免跨线程句柄。
+    """
 
     def __init__(self, size=(1280, 800)) -> None:
-        self.buf: deque[np.ndarray] = deque(maxlen=3)
+        self.size = size
+        self.buf: deque[np.ndarray] = deque(maxlen=8)
         self.stop_flag = False
         self.n = 0
         self.errs = 0
         self.last_err = ""
-        self.g = ObsGrabber(backend="vcam", size=size)
+        self.ready = threading.Event()
         self.th = threading.Thread(target=self._loop, daemon=True)
 
     def _loop(self) -> None:
-        while not self.stop_flag:
-            try:
-                self.buf.append(self.g.grab().image)
-                self.n += 1
-            except Exception as e:  # noqa: BLE001
-                self.errs += 1
-                self.last_err = f"{type(e).__name__}: {e}"
-                time.sleep(0.05)
+        g = None
+        try:
+            g = ObsGrabber(backend="vcam", size=self.size)
+            self.ready.set()
+            while not self.stop_flag:
+                try:
+                    self.buf.append(g.grab().image)
+                    self.n += 1
+                except Exception as e:  # noqa: BLE001
+                    self.errs += 1
+                    self.last_err = f"{type(e).__name__}: {e}"
+                    time.sleep(0.05)
+        except Exception as e:  # noqa: BLE001
+            self.last_err = f"open fail: {type(e).__name__}: {e}"
+            self.ready.set()
+        finally:
+            if g is not None:
+                try:
+                    g.close()
+                except Exception:  # noqa: BLE001
+                    pass
 
     def start(self) -> None:
         self.th.start()
@@ -61,8 +79,7 @@ class Capture:
 
     def close(self) -> None:
         self.stop_flag = True
-        self.th.join(timeout=1.0)
-        self.g.close()
+        self.th.join(timeout=2.0)
 
 
 def main() -> None:
