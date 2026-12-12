@@ -56,7 +56,9 @@ def split_by_time(ds: DemoDataset, val: float) -> tuple[Subset, Subset]:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--epochs", type=int, default=30)
-    ap.add_argument("--bs", type=int, default=64)
+    ap.add_argument("--bs", type=int, default=128)
+    ap.add_argument("--amp", action="store_true", default=True, help="混合精度（默认开）")
+    ap.add_argument("--no-amp", dest="amp", action="store_false")
     ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--window", type=int, default=5)
     ap.add_argument("--size", default="320x180")
@@ -85,7 +87,7 @@ def main() -> None:
     pos_weight = ((1 - duty) / duty).clamp(0.2, 20.0)
     lossf = nn.BCEWithLogitsLoss(pos_weight=pos_weight)
 
-    nw = min(6, max(0, (os.cpu_count() or 4) - 2))
+    nw = min(4, max(0, (os.cpu_count() or 4) - 4))
     dl_tr = DataLoader(tr, batch_size=a.bs, shuffle=True, num_workers=nw,
                        pin_memory=(dev == "cuda"), persistent_workers=nw > 0, drop_last=True)
     dl_va = DataLoader(va, batch_size=a.bs, shuffle=False, num_workers=nw,
@@ -95,16 +97,20 @@ def main() -> None:
     best = 1e9
     OUT.mkdir(parents=True, exist_ok=True)
     ckpt = OUT / f"bc_{time.strftime('%Y%m%d_%H%M%S')}.pt"
+    scaler = torch.amp.GradScaler("cuda", enabled=(a.amp and dev == "cuda"))
     for ep in range(1, a.epochs + 1):
         t_ep = time.time()
         net.train()
         tl = 0.0
         for x, y in dl_tr:
-            x, y = x.to(dev), y.to(dev)
-            opt.zero_grad()
-            loss = lossf(net(x), y)
-            loss.backward()
-            opt.step()
+            x = x.to(dev, non_blocking=True).float().div_(255.0)
+            y = y.to(dev, non_blocking=True)
+            opt.zero_grad(set_to_none=True)
+            with torch.autocast("cuda", enabled=(a.amp and dev == "cuda"), dtype=torch.float16):
+                loss = lossf(net(x), y)
+            scaler.scale(loss).backward()
+            scaler.step(opt)
+            scaler.update()
             tl += loss.item() * len(x)
         tl /= len(tr)
 
@@ -112,7 +118,8 @@ def main() -> None:
         vl, correct, total = 0.0, np.zeros(len(ACTIONS)), 0
         with torch.no_grad():
             for x, y in dl_va:
-                x, y = x.to(dev), y.to(dev)
+                x = x.to(dev, non_blocking=True).float().div_(255.0)
+                y = y.to(dev, non_blocking=True)
                 logit = net(x)
                 vl += lossf(logit, y).item() * len(x)
                 pred = (torch.sigmoid(logit) > 0.5).float()

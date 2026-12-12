@@ -129,7 +129,8 @@ class DemoDataset(Dataset):
         else:
             frames = [self._read(Path(p)) if isinstance(p, Path) else None for p in s.frames]
             x = np.concatenate(frames, axis=2)
-        x = torch.from_numpy(np.ascontiguousarray(x)).permute(2, 0, 1).float() / 255.0
+        # 只做 CPU 上最便宜的事：拼通道 + HWC->CHW + uint8；归一化留给 GPU
+        x = torch.from_numpy(np.ascontiguousarray(x)).permute(2, 0, 1).contiguous()
         return x, torch.from_numpy(s.actions)
 
     def summary(self) -> dict:
