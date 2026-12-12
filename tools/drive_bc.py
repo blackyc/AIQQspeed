@@ -80,7 +80,9 @@ def main() -> None:
                     help="先在房间点开始游戏，等画面进入比赛后再接管")
     ap.add_argument("--wait-race", type=float, default=40.0, help="等待进入比赛的秒数上限")
     a = ap.parse_args()
-    w, h = (int(x) for x in a.size.lower().split("x"))
+    w, h = 0, 0
+    if a.size:
+        w, h = (int(x) for x in a.size.lower().split("x"))
 
 
     enable_dpi_awareness()
