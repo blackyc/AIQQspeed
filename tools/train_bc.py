@@ -1,0 +1,128 @@
+"""行为克隆训练：帧序列 -> 6 个动作的概率。
+
+    python -m tools.train_bc --epochs 30
+    python -m tools.train_bc --epochs 60 --val 0.2 --size 160x90
+
+数据量少时只用来验证管线是否通（能否过拟合），不代表可用模型。
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import time
+from pathlib import Path
+
+import numpy as np
+import torch
+import torch.nn as nn
+from torch.utils.data import DataLoader, Subset
+
+from qqracing.bc.data import ACTIONS, DemoDataset
+
+ROOT = Path(__file__).resolve().parent.parent
+OUT = ROOT / "data" / "models"
+
+
+class BCNet(nn.Module):
+    """轻量 CNN：输入 3*N 通道（N=窗口帧数），输出 6 个动作 logit。"""
+
+    def __init__(self, in_ch: int = 9, n_out: int = 6, width: int = 32) -> None:
+        super().__init__()
+        def block(i, o, s=2):
+            return nn.Sequential(
+                nn.Conv2d(i, o, 3, s, 1), nn.BatchNorm2d(o), nn.ReLU(inplace=True),
+            )
+        self.features = nn.Sequential(
+            block(in_ch, width), block(width, width * 2), block(width * 2, width * 4),
+            block(width * 4, width * 4),
+            nn.AdaptiveAvgPool2d((2, 3)),
+        )
+        self.head = nn.Sequential(
+            nn.Flatten(), nn.Dropout(0.2), nn.Linear(width * 4 * 6, n_out),
+        )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.head(self.features(x))
+
+
+def split_by_time(ds: DemoDataset, val: float) -> tuple[Subset, Subset]:
+    """按时间切分（后段做验证），避免相邻帧跨集泄漏。"""
+    n = len(ds)
+    k = max(1, int(n * val))
+    return Subset(ds, range(0, n - k)), Subset(ds, range(n - k, n))
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--epochs", type=int, default=30)
+    ap.add_argument("--bs", type=int, default=64)
+    ap.add_argument("--lr", type=float, default=1e-3)
+    ap.add_argument("--window", type=int, default=3)
+    ap.add_argument("--size", default="160x90")
+    ap.add_argument("--val", type=float, default=0.2)
+    ap.add_argument("--width", type=int, default=32)
+    a = ap.parse_args()
+    w, h = (int(x) for x in a.size.lower().split("x"))
+
+    ds = DemoDataset(window=a.window, size=(w, h))
+    summ = ds.summary()
+    print("数据集:", json.dumps(summ, ensure_ascii=False))
+    if len(ds) < 50:
+        raise SystemExit(f"样本太少（{len(ds)}），先录完整圈")
+    tr, va = split_by_time(ds, a.val)
+    print(f"train {len(tr)} | val {len(va)}")
+
+    dev = "cuda" if torch.cuda.is_available() else "cpu"
+    net = BCNet(in_ch=3 * a.window, n_out=len(ACTIONS), width=a.width).to(dev)
+    opt = torch.optim.AdamW(net.parameters(), lr=a.lr, weight_decay=1e-4)
+
+    # 类别极不平衡（drift/brake 常为 0），用 pos_weight 压住"全 0 预测"
+    duty = torch.tensor([summ["duty"][k] for k in ACTIONS], device=dev).clamp(0.01, 0.99)
+    pos_weight = ((1 - duty) / duty).clamp(0.2, 20.0)
+    lossf = nn.BCEWithLogitsLoss(pos_weight=pos_weight)
+
+    dl_tr = DataLoader(tr, batch_size=a.bs, shuffle=True, num_workers=0)
+    dl_va = DataLoader(va, batch_size=a.bs, shuffle=False, num_workers=0)
+
+    best = 1e9
+    OUT.mkdir(parents=True, exist_ok=True)
+    ckpt = OUT / f"bc_{time.strftime('%Y%m%d_%H%M%S')}.pt"
+    for ep in range(1, a.epochs + 1):
+        net.train()
+        tl = 0.0
+        for x, y in dl_tr:
+            x, y = x.to(dev), y.to(dev)
+            opt.zero_grad()
+            loss = lossf(net(x), y)
+            loss.backward()
+            opt.step()
+            tl += loss.item() * len(x)
+        tl /= len(tr)
+
+        net.eval()
+        vl, correct, total = 0.0, np.zeros(len(ACTIONS)), 0
+        with torch.no_grad():
+            for x, y in dl_va:
+                x, y = x.to(dev), y.to(dev)
+                logit = net(x)
+                vl += lossf(logit, y).item() * len(x)
+                pred = (torch.sigmoid(logit) > 0.5).float()
+                correct += (pred == y).sum(0).cpu().numpy()
+                total += len(y)
+        vl /= max(1, len(va))
+        acc = correct / max(1, total)
+        if vl < best:
+            best = vl
+            torch.save({"model": net.state_dict(), "args": vars(a),
+                        "duty": summ["duty"], "actions": ACTIONS}, ckpt)
+        if ep % 5 == 0 or ep == 1:
+            print(f"ep{ep:3d} loss {tl:.4f} val {vl:.4f} "
+                  f"acc " + " ".join(f"{k}:{v:.2f}" for k, v in zip(ACTIONS, acc)))
+
+    print(f"\n最佳 val {best:.4f} -> {ckpt}")
+    print("注意：accel 基线只需常输出 1 就能到 "
+          f"{summ['duty']['accel']:.2f}，准确率不作为唯一指标")
+
+
+if __name__ == "__main__":
+    main()
