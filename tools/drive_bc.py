@@ -169,6 +169,8 @@ def main() -> None:
     nxt = t0
     hold: list[str] = []
     last_send = 0.0
+    win_buf: list = []
+    last_push = 0.0
     send_fail = 0
     duty = {k: 0 for k in ACTIONS}
     try:
@@ -182,9 +184,17 @@ def main() -> None:
                 skips += 1
                 time.sleep(0.01)
                 continue
+            now_m = time.monotonic()
+            if now_m - last_push >= 1.0 / 20.0:
+                win_buf.append(frames[-1])
+                win_buf = win_buf[-window_n:]
+                last_push = now_m
+            if len(win_buf) < window_n:
+                time.sleep(1 / 60)
+                continue
             x = np.concatenate(
                 [cv2.cvtColor(cv2.resize(f, (w, h), interpolation=cv2.INTER_AREA),
-                              cv2.COLOR_BGR2RGB) for f in frames[-window_n:]],
+                              cv2.COLOR_BGR2RGB) for f in win_buf],
                 axis=2,
             )
             t_inf = time.perf_counter()

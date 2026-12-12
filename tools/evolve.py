@@ -71,6 +71,10 @@ def run_once(net, dev, ck, cap, bridge, out: Path, secs: float, save_hz: float,
     resets = 0
     prev_drift = False
     boosts = 0
+    armed = False
+    # 训练帧率 20Hz、驱动帧率 60Hz：窗口必须按 20Hz 采样，否则时间轴被压缩 3 倍
+    win_buf: list = []
+    last_push = 0.0
     n = 0
     next_shot = 0.0
     t0 = time.time()
@@ -104,7 +108,11 @@ def run_once(net, dev, ck, cap, bridge, out: Path, secs: float, save_hz: float,
 
         # 卡墙判定：画面几乎不动持续 2.5s -> 按 R 复位到地图中间
         gimg = cv2.cvtColor(img[100:520, 300:1000], cv2.COLOR_BGR2GRAY)
-        if prev_img is not None and prev_img.shape == gimg.shape:
+        moved = prev_img is not None and prev_img.shape == gimg.shape and \
+            float(cv2.absdiff(gimg, prev_img).mean()) > 4.0
+        if moved:
+            armed = True          # 见到过明显位移，之后才允许判定卡墙
+        if armed and prev_img is not None and prev_img.shape == gimg.shape:
             if float(cv2.absdiff(gimg, prev_img).mean()) < 1.8:
                 if still_since == 0.0:
                     still_since = time.monotonic()
@@ -126,13 +134,23 @@ def run_once(net, dev, ck, cap, bridge, out: Path, secs: float, save_hz: float,
                 still_since = 0.0
         prev_img = gimg
 
+        now_m = time.monotonic()
+        if now_m - last_push >= 1.0 / 20.0:
+            win_buf.append(img)
+            win_buf = win_buf[-win:]
+            last_push = now_m
+        if len(win_buf) < win:
+            time.sleep(1 / 60)
+            continue
         x = np.concatenate(
             [cv2.cvtColor(cv2.resize(f, (w, h), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2RGB)
-             for f in fr[-win:]], axis=2)
+             for f in win_buf], axis=2)
         with torch.no_grad():
             xt = torch.from_numpy(x).permute(2, 0, 1).float().div(255).unsqueeze(0).to(dev)
             prob = torch.sigmoid(net(xt)).squeeze(0).cpu().numpy()
         keys = [ACTION_KEYS[ACTIONS[i]] for i, p in enumerate(prob) if p >= 0.5]
+        if "UP" not in keys and prob[0] >= 0.30:      # 低阈值兜底：别让车完全没动力
+            keys.append("UP")
 
         # 小喷规则：漂移结束的瞬间按 W（不松 ↑）——旧数据没有 nitro 标签，用规则兜底
         drift_now = "SHIFT" in keys
