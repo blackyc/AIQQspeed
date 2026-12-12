@@ -59,6 +59,8 @@ def run_once(net, dev, ck, cap, bridge, out: Path, secs: float, save_hz: float,
     """开一圈：等 HUD 出现 -> 推理驱动 -> 等 HUD 消失。"""
     w, h = size
     win = ck["args"]["window"]
+    offsets = ck["args"].get("offsets")
+    need = win if not offsets else max(abs(o) for o in offsets) + 1
     frames_dir = out / "frames"
     frames_dir.mkdir(parents=True, exist_ok=True)
     log = open(out / "demo.jsonl", "w", encoding="utf-8")
@@ -75,6 +77,7 @@ def run_once(net, dev, ck, cap, bridge, out: Path, secs: float, save_hz: float,
     # 训练帧率 20Hz、驱动帧率 60Hz：窗口必须按 20Hz 采样，否则时间轴被压缩 3 倍
     win_buf: list = []
     last_push = 0.0
+    push_cap = need
     n = 0
     next_shot = 0.0
     t0 = time.time()
@@ -137,14 +140,19 @@ def run_once(net, dev, ck, cap, bridge, out: Path, secs: float, save_hz: float,
         now_m = time.monotonic()
         if now_m - last_push >= 1.0 / 20.0:
             win_buf.append(img)
-            win_buf = win_buf[-win:]
+            win_buf = win_buf[-push_cap:]
             last_push = now_m
-        if len(win_buf) < win:
+        if len(win_buf) < need:
             time.sleep(1 / 60)
             continue
+        if offsets:
+            base = len(win_buf) - 1
+            pick = [win_buf[max(0, min(base, base + o))] for o in offsets]
+        else:
+            pick = win_buf[-win:]
         x = np.concatenate(
             [cv2.cvtColor(cv2.resize(f, (w, h), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2RGB)
-             for f in win_buf], axis=2)
+             for f in pick], axis=2)
         with torch.no_grad():
             xt = torch.from_numpy(x).permute(2, 0, 1).float().div(255).unsqueeze(0).to(dev)
             prob = torch.sigmoid(net(xt)).squeeze(0).cpu().numpy()
@@ -236,7 +244,8 @@ def main() -> None:
         raise SystemExit("没有模型，先跑 tools/train_bc.py")
     ck = torch.load(mp, map_location="cuda" if torch.cuda.is_available() else "cpu")
     dev = "cuda" if torch.cuda.is_available() else "cpu"
-    net = BCNet(in_ch=3 * ck["args"]["window"], n_out=len(ACTIONS), width=ck["args"]["width"])
+    in_ch = ck["args"].get("in_ch", 3 * ck["args"]["window"])
+    net = BCNet(in_ch=in_ch, n_out=len(ACTIONS), width=ck["args"]["width"])
     net.load_state_dict(ck["model"])
     net = net.to(dev).eval()
     size = tuple(ck["args"].get("size", (160, 90)))
@@ -333,7 +342,9 @@ def main() -> None:
                 import subprocess
                 import sys
 
-                subprocess.run([sys.executable, "-m", "tools.train_bc", "--epochs", "30"],
+                subprocess.run([sys.executable, "-m", "tools.train_bc", "--epochs", "60",
+                                "--size", f"{size[0]}x{size[1]}", "--width",
+                                str(ck["args"]["width"]), "--skip-start", "1.0"],
                                cwd=str(ROOT), check=False)
     finally:
         try:

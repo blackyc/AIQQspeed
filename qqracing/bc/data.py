@@ -28,6 +28,11 @@ class Sample:
     src: str
 
 
+# 多尺度时序偏移（单位：帧，20Hz 下 1 帧=50ms）
+# 0/50/100/200/300/450/600/800ms —— 既有即时反应，也有 45m 的前瞻
+MULTI_OFFSETS = [0, -1, -2, -4, -6, -9, -12, -16]
+
+
 def load_demo(demo: Path, only_race: bool = True) -> list[dict]:
     """读一次录制的 jsonl，可选只留比赛帧。"""
     from ..vision.ui import detect
@@ -78,8 +83,10 @@ def build_cache(demo: Path, size: tuple[int, int], rows: list[dict]) -> Path:
 class DemoDataset(Dataset):
     def __init__(self, window: int = 3, size: tuple[int, int] = (160, 90),
                  stride: int = 1, only_race: bool = True, demos: list[str] | None = None,
-                 skip_start: float = 0.0, include_selfplay: bool = False) -> None:
+                 skip_start: float = 0.0, include_selfplay: bool = False,
+                 offsets: list[int] | None = None) -> None:
         self.window = window
+        self.offsets = offsets
         self.size = size
         self.samples: list[Sample] = []
         self.caches: dict = {}
@@ -103,11 +110,16 @@ class DemoDataset(Dataset):
                 self.caches[d.name] = cache
             except Exception:  # noqa: BLE001
                 cache = None
-            for i in range(window - 1, len(rows), stride):
+            need = window - 1
+            if self.offsets:
+                need = max(abs(o) for o in self.offsets)
+            for i in range(need, len(rows), stride):
                 if skip_start and rows[i].get("t", 0.0) - t_race0 < skip_start:
                     continue
                 act = np.array([rows[i].get(a, 0) for a in ACTIONS], dtype=np.float32)
-                self.samples.append(Sample([(d.name, i)], act, d.name))
+                idxs = [i + o if self.offsets else i - (window - 1 - k)
+                        for k, o in enumerate(self.offsets or range(window))]
+                self.samples.append(Sample([(d.name, j) for j in idxs], act, d.name))
 
     def __len__(self) -> int:
         return len(self.samples)
@@ -124,8 +136,8 @@ class DemoDataset(Dataset):
         name, idx = s.frames[-1]
         cache = self.caches.get(name)
         if cache is not None:
-            win = cache[max(0, idx - self.window + 1): idx + 1]
-            x = np.concatenate([f for f in win], axis=2)
+            idxs = [j for (_, j) in s.frames]
+            x = np.concatenate([cache[j] for j in idxs], axis=2)
         else:
             frames = [self._read(Path(p)) if isinstance(p, Path) else None for p in s.frames]
             x = np.concatenate(frames, axis=2)

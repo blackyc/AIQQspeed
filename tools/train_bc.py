@@ -55,7 +55,7 @@ def split_by_time(ds: DemoDataset, val: float) -> tuple[Subset, Subset]:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--epochs", type=int, default=30)
+    ap.add_argument("--epochs", type=int, default=80)
     ap.add_argument("--bs", type=int, default=256)
     ap.add_argument("--amp", action="store_true", default=True, help="混合精度（默认开）")
     ap.add_argument("--no-amp", dest="amp", action="store_false")
@@ -63,14 +63,20 @@ def main() -> None:
     ap.add_argument("--window", type=int, default=5)
     ap.add_argument("--size", default="320x180")
     ap.add_argument("--val", type=float, default=0.2)
-    ap.add_argument("--width", type=int, default=32)
+    ap.add_argument("--width", type=int, default=64)
+    ap.add_argument("--multiscale", action="store_true", default=True,
+                    help="多尺度时序窗口(0/50/..800ms)，大幅提升前瞻")
+    ap.add_argument("--no-multiscale", dest="multiscale", action="store_false")
     ap.add_argument("--skip-start", type=float, default=0.0,
                     help="跳过每条演示开头 N 秒（起步点飘这类失败示范不要学）")
     a = ap.parse_args()
     w, h = (int(x) for x in a.size.lower().split("x"))
 
     a.size_list = [w, h]
-    ds = DemoDataset(window=a.window, size=(w, h), skip_start=a.skip_start)
+    from qqracing.bc.data import MULTI_OFFSETS
+
+    offsets = MULTI_OFFSETS if a.multiscale else None
+    ds = DemoDataset(window=a.window, size=(w, h), skip_start=a.skip_start, offsets=offsets)
     summ = ds.summary()
     print("数据集:", json.dumps(summ, ensure_ascii=False))
     if len(ds) < 50:
@@ -79,7 +85,9 @@ def main() -> None:
     print(f"train {len(tr)} | val {len(va)}")
 
     dev = "cuda" if torch.cuda.is_available() else "cpu"
-    net = BCNet(in_ch=3 * a.window, n_out=len(ACTIONS), width=a.width).to(dev)
+    n_in = 3 * (len(offsets) if offsets else a.window)
+    print(f"输入通道 {n_in}（{'多尺度 '+str(len(offsets))+' 帧' if offsets else str(a.window)+' 帧连续'}）")
+    net = BCNet(in_ch=n_in, n_out=len(ACTIONS), width=a.width).to(dev)
     opt = torch.optim.AdamW(net.parameters(), lr=a.lr, weight_decay=1e-4)
 
     # 类别极不平衡（drift/brake 常为 0），用 pos_weight 压住"全 0 预测"
@@ -98,12 +106,15 @@ def main() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     ckpt = OUT / f"bc_{time.strftime('%Y%m%d_%H%M%S')}.pt"
     scaler = torch.amp.GradScaler("cuda", enabled=(a.amp and dev == "cuda"))
+    aug = True
     for ep in range(1, a.epochs + 1):
         t_ep = time.time()
         net.train()
         tl = 0.0
         for x, y in dl_tr:
             x = x.to(dev, non_blocking=True).permute(0, 3, 1, 2).contiguous().float().div_(255.0)
+            if aug:
+                x = (x * torch.empty(1, 1, 1, 1, device=dev).uniform_(0.85, 1.15)).clamp_(0, 1)
             y = y.to(dev, non_blocking=True)
             opt.zero_grad(set_to_none=True)
             with torch.autocast("cuda", enabled=(a.amp and dev == "cuda"), dtype=torch.float16):
@@ -119,6 +130,8 @@ def main() -> None:
         with torch.no_grad():
             for x, y in dl_va:
                 x = x.to(dev, non_blocking=True).permute(0, 3, 1, 2).contiguous().float().div_(255.0)
+            if aug:
+                x = (x * torch.empty(1, 1, 1, 1, device=dev).uniform_(0.85, 1.15)).clamp_(0, 1)
                 y = y.to(dev, non_blocking=True)
                 logit = net(x)
                 vl += lossf(logit, y).item() * len(x)
@@ -129,7 +142,8 @@ def main() -> None:
         acc = correct / max(1, total)
         if vl < best:
             best = vl
-            torch.save({"model": net.state_dict(), "args": {**{k: v for k, v in vars(a).items() if k != "size_list"}, "size": [w, h]},
+            torch.save({"model": net.state_dict(), "args": {**{k: v for k, v in vars(a).items() if k != "size_list"},
+                          "size": [w, h], "offsets": offsets, "in_ch": n_in},
                         "duty": summ["duty"], "actions": ACTIONS}, ckpt)
         if ep % 5 == 0 or ep == 1:
             print(f"  (ep{ep} 耗时 {time.time() - t_ep:.1f}s)")

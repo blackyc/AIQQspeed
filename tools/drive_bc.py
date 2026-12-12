@@ -108,7 +108,10 @@ def main() -> None:
         a.size = "x".join(str(v) for v in ck["args"].get("size", [160, 90]))
         w, h = (int(x) for x in a.size.split("x"))
     window_n = ck["args"]["window"]
-    net = BCNet(in_ch=3 * window_n, n_out=len(ACTIONS), width=ck["args"]["width"])
+    offsets = ck["args"].get("offsets")
+    need = window_n if not offsets else max(abs(o) for o in offsets) + 1
+    net = BCNet(in_ch=ck["args"].get("in_ch", 3 * window_n), n_out=len(ACTIONS),
+                width=ck["args"]["width"])
     net.load_state_dict(ck["model"])
     dev = "cuda" if torch.cuda.is_available() else "cpu"
     net = net.to(dev).eval()
@@ -155,9 +158,9 @@ def main() -> None:
     print(f"跑 {a.secs:.0f}s @ {a.hz:.0f}Hz，前台={window.is_foreground(hwnd)}，Ctrl+C 停止\n")
 
     t_wait = time.monotonic()
-    while len(cap.latest()) < window_n and time.monotonic() - t_wait < 6:
+    while len(cap.latest()) < 1 and time.monotonic() - t_wait < 6:
         time.sleep(0.2)
-    if len(cap.latest()) < window_n:
+    if len(cap.latest()) < 1:
         print(f"[致命] 采集线程没拿到帧：errs={cap.errs} last={cap.last_err}")
         print("       多半是另一个进程占着虚拟摄像头（残留 python），先关掉它再跑")
         cap.close()
@@ -187,14 +190,19 @@ def main() -> None:
             now_m = time.monotonic()
             if now_m - last_push >= 1.0 / 20.0:
                 win_buf.append(frames[-1])
-                win_buf = win_buf[-window_n:]
+                win_buf = win_buf[-need:]
                 last_push = now_m
-            if len(win_buf) < window_n:
+            if len(win_buf) < need:
                 time.sleep(1 / 60)
                 continue
+            if offsets:
+                base = len(win_buf) - 1
+                pick = [win_buf[max(0, min(base, base + o))] for o in offsets]
+            else:
+                pick = win_buf[-window_n:]
             x = np.concatenate(
                 [cv2.cvtColor(cv2.resize(f, (w, h), interpolation=cv2.INTER_AREA),
-                              cv2.COLOR_BGR2RGB) for f in win_buf],
+                              cv2.COLOR_BGR2RGB) for f in pick],
                 axis=2,
             )
             t_inf = time.perf_counter()
