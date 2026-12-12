@@ -515,3 +515,59 @@ Consistent results:
 
 **本阶段最终目标：证明 Python
 能安全、稳定、可重复地控制离线游戏，并获取至少一项经过验证的比赛状态数据。**
+
+---
+
+## 实装记录（2026-12-12）
+
+沙箱内 `pip` 走 `127.0.0.1:10200` 代理，到 `download.pytorch.org` 只有 **190 KB/s**，
+且 1.9GB 的 wheel 下到 **59%（1176MB）会卡死归零**；绕代理直连仅 8.9 KB/s。
+
+实测速度对比：
+
+| 源 | 速度 |
+|---|---|
+| download.pytorch.org（走代理） | 190 KB/s，>1GB 后中断 |
+| download.pytorch.org（直连） | 8.9 KB/s |
+| mirrors.aliyun.com/pytorch-wheels | 704 KB/s |
+| **mirror.sjtu.edu.cn/pytorch-wheels** | **2.1 MB/s（curl 实测 5MB/s）** |
+
+落地做法：**curl 断点续传 + 本地 wheel 离线安装**（pip 不支持续传，必卡）：
+
+```bat
+:: 1) 依赖从 PyPI 镜像装（小包，秒级）
+.venv\Scripts\pip.exe install -i https://mirrors.aliyun.com/pypi/simple ^
+  --trusted-host mirrors.aliyun.com filelock typing-extensions sympy networkx jinja2 fsspec MarkupSafe mpmath
+
+:: 2) 大 wheel 用 curl 下载（支持 -C - 续传）
+curl -L -C - -o data/tmp/wheels/torch.whl ^
+  "https://mirror.sjtu.edu.cn/pytorch-wheels/cu130/torch-2.14.1%%2Bcu130-cp312-cp312-win_amd64.whl"
+
+:: 3) 离线装，跳过依赖解析
+.venv\Scripts\pip.exe install --no-deps data\tmp\wheels\torch.whl
+```
+
+已装版本（与驱动 621.47 / CUDA UMD 13.5 匹配）：
+
+| 包 | 版本 |
+|---|---|
+| torch | 2.14.1+cu130 |
+| torchvision | 0.29.1+cu130 |
+| CUDA runtime | 13.0（随 wheel） |
+
+验证结果：
+
+```
+cuda available True | device RTX 4070 SUPER | capability (8, 9)
+fp32 matmul 4096³ ×50 = 0.287s → 24.0 TFLOPS
+```
+
+推理延迟实测（batch=1）：
+
+| 模型 | 320 fp32 | 640 fp32 | 640 fp16 |
+|---|---|---|---|
+| resnet18 | 0.9 ms | 1.8 ms | 1.3 ms |
+| resnet50 | 2.1 ms | 5.2 ms | 2.9 ms |
+
+结论：60fps 的 16.7ms 预算里，**640 输入的检测模型只占 3~5ms**，剩下 10ms+ 可留给
+多帧融合/控制策略。采集 15.5ms + 推理 3ms + 注入 ≈ 20ms 端到端，够用。

@@ -16,7 +16,15 @@
 | 提权驱动桥 | PASS | 游戏以管理员运行，非提权进程的 `SendInput` 会被 UIPI 丢弃 |
 | 键盘模拟 | PASS | SendInput 扫描码，单一出口，F12 硬停止，失焦即全释放 |
 | 抓帧 | PASS | mss 桌面抓帧 ≈59 fps（PrintWindow 对 DX 全黑） |
-| 房间重建 / 自动开赛 | PASS | 见 `qqracing/race.py` |
+| OBS 采集（python→obs） | PASS | 显示器采集裁剪 + 虚拟摄像头 1280×800 @60.5fps；截图 JPEG 640×360 ≈100fps |
+| OBS 录制 mkv | PASS | 1280×800 @60fps，359 帧/6s，回放解码 419fps |
+| `game_capture` 游戏采集 | PASS | 管理员 OBS 下可用，1280×800 @60fps，60s 脏帧率 0%。见 `obs-capture-test.md` §9 |
+| 采集健康守卫 | PASS | `vision/guard.py` 拦黑屏/纯色/冻结/尺寸突变/失焦/遮挡；规则自检 7/7 |
+| 房间重建 / 自动开赛 | PASS | 见 `qqracing/race.py`；完整循环 `tools/race_loop.py`（退赛回房间待标定） |
+| 输入注入（键盘/鼠标） | PASS | 提权桥有效；ACE 不拦合成输入，非提权被 UIPI 丢弃。见 `tools/input_probe.py` |
+| 阶段识别 | PASS | `vision/ui.py` 模板匹配：房间 0.99+，比赛 0.91+，舞台/加载 0.5- |
+| 标注层 | PASS | 独立 `labeling/`：schema + 抽帧/质检/导出工具，见 `labeling/README.md` |
+| PyTorch / CUDA | PASS | torch 2.14.1+cu130 + torchvision 0.29.1；RTX 4070S fp32 24 TFLOPS，640 输入推理 2.9~5.2ms |
 | 只读内存 | **BLOCKED** | `OpenProcess` 成功，`ReadProcessMemory` 一律 `err=5`（对照进程正常）→ 需内核级读取 |
 
 ## 目录
@@ -26,6 +34,8 @@ qqracing/
   game/window.py        窗口定位、切前台、客户区坐标
   controller/keyboard.py SendInput 扫描码（唯一输入出口，含硬停止）
   vision/capture.py     mss 抓帧 + DPI 感知
+  vision/obs.py         OBS WebSocket 控制 + 虚拟摄像头/截图取帧（与 mss 同接口）
+  vision/guard.py       采集健康守卫（脏帧/失焦/遮挡）+ GuardedGrabber
   vision/road.py        路面走廊追踪（视觉备用）
   vision/hud.py         HUD 读数（速度指针）
   bridge/server.py      提权常驻桥（127.0.0.1:19191）
@@ -35,6 +45,7 @@ qqracing/
   race.py               房间重建、开赛、状态判定
   runner.py             跑圈执行器（策略可插拔 + JSONL 记录）
 tools/                  探针、抓帧、开赛、诊断脚本
+labeling/               标注层（独立上下文）：schema/抽帧/质检/YOLO 导出
 ```
 
 ## 启动
