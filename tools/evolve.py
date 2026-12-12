@@ -84,12 +84,12 @@ def run_once(net, dev, ck, cap, bridge, out: Path, secs: float, save_hz: float,
             continue
 
         # 卡墙判定：画面几乎不动持续 2.5s -> 按 R 复位到地图中间
-        gimg = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        gimg = cv2.cvtColor(img[100:520, 300:1000], cv2.COLOR_BGR2GRAY)
         if prev_img is not None and prev_img.shape == gimg.shape:
-            if float(cv2.absdiff(gimg, prev_img).mean()) < 1.2:
+            if float(cv2.absdiff(gimg, prev_img).mean()) < 1.8:
                 if still_since == 0.0:
                     still_since = time.monotonic()
-                elif time.monotonic() - still_since > 2.5:
+                elif time.monotonic() - still_since > 2.0:
                     bridge.release()
                     bridge.tap("R", 0.06)
                     resets += 1
@@ -216,7 +216,7 @@ def main() -> None:
                     print(f"已点开始（第{attempt + 1}次），等待 HUD ...")
                     t_chk = time.time()
                     started = False
-                    while time.time() - t_chk < 6:
+                    while time.time() - t_chk < 22:
                         if not window.is_foreground(hwnd):
                             window.focus(hwnd)
                         fr = cap.latest()
@@ -234,7 +234,8 @@ def main() -> None:
             print(f"圈速 {lap if lap is None else round(lap, 2)}s | 原始 {res['raw']}s | "
                   f"帧 {res['frames']} | 用时 {res['secs']}s | 复位 {res.get('resets', 0)}次")
 
-            keep = lap is not None and (best.get("best") is None or lap <= best["best"] + a.relax)
+            keep = (lap is not None and (best.get("best") is None or lap <= best["best"] + a.relax)) \
+                or (lap is None and a.relax >= 10)
             if keep:
                 kept.append({"run": out.name, "lap": lap})
                 print(f"[保留] 达标（最快 {best.get('best')} +{a.relax}s 内）")
@@ -243,8 +244,14 @@ def main() -> None:
                     save_best(best)
                     print(f"[新纪录] {best['best']}s")
             else:
-                shutil.rmtree(out, ignore_errors=True)
-                print("[删除] 未达标，帧已清空（只留经验计数）")
+                rejected = DATA / "demos_rejected"
+                rejected.mkdir(parents=True, exist_ok=True)
+                try:
+                    if out.exists():
+                        out.rename(rejected / out.name)
+                    print(f"[丢弃] 未达标 -> {rejected.name}/{out.name}")
+                except Exception as e:  # noqa: BLE001
+                    print(f"[丢弃失败] {e}（数据先留在原地）")
 
             # 回到房间：ESC -> 离开 -> 确定
             b.release()
