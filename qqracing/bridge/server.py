@@ -207,9 +207,9 @@ def serve(port: int) -> None:
     srv.bind((HOST, port))
     srv.listen(4)
     print(f"BRIDGE READY port={port} hwnd={hwnd} admin={_is_admin()}", flush=True)
-    while True:
-        conn, _ = srv.accept()
-        conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    import threading
+
+    def handle(conn):
         buf = b""
         try:
             while True:
@@ -230,6 +230,11 @@ def serve(port: int) -> None:
         finally:
             bridge.kb.release_all()
             conn.close()
+
+    while True:
+        conn, _ = srv.accept()
+        conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        threading.Thread(target=handle, args=(conn,), daemon=True).start()
 
     bridge.g.close()
 
