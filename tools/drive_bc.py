@@ -20,7 +20,7 @@ import cv2
 import numpy as np
 import torch
 
-from qqracing.bc.data import ACTIONS
+from qqracing.bc.data import ACTION_KEYS, ACTIONS
 from qqracing.bridge.client import Bridge
 from qqracing.game import window
 from qqracing.vision.capture import enable_dpi_awareness
@@ -111,7 +111,9 @@ def main() -> None:
 
     b = Bridge()
     b.connect()
-    print(f"桥 admin={b.info().get('is_admin')} | dry={a.dry}")
+    b.clear_stop()      # 上一次 abort 会把停止标志留在桥里，不清就永远注入不了
+    b.release()
+    print(f"桥 admin={b.info().get('is_admin')} | dry={a.dry} | stop_flag 已清除")
 
     if a.auto_start:
         from qqracing.vision.ui import detect
@@ -125,7 +127,7 @@ def main() -> None:
             time.sleep(0.2)
         else:
             print("[警告] 超时未见比赛画面，仍按当前帧开始推理")
-    print(f"跑 {a.secs:.0f}s @ {a.hz:.0f}Hz，Ctrl+C 停止\n")
+    print(f"跑 {a.secs:.0f}s @ {a.hz:.0f}Hz，前台={window.is_foreground(hwnd)}，Ctrl+C 停止\n")
 
     t_wait = time.monotonic()
     while len(cap.latest()) < window_n and time.monotonic() - t_wait < 6:
@@ -142,11 +144,15 @@ def main() -> None:
     nxt = t0
     hold: list[str] = []
     last_send = 0.0
+    send_fail = 0
     duty = {k: 0 for k in ACTIONS}
     try:
+        iters = skips = 0
         while time.monotonic() - t0 < a.secs:
+            iters += 1
             frames = cap.latest()
             if len(frames) < window_n:
+                skips += 1
                 time.sleep(0.01)
                 continue
             x = np.concatenate(
@@ -159,8 +165,9 @@ def main() -> None:
                 xt = torch.from_numpy(x).permute(2, 0, 1).float().div(255).unsqueeze(0).to(dev)
                 prob = torch.sigmoid(net(xt)).squeeze(0).cpu().numpy()
             inf_ms = (time.perf_counter() - t_inf) * 1000
+            n_sent += 1
 
-            keys = [ACTIONS[i] for i, p in enumerate(prob) if p >= a.thr]
+            keys = [ACTION_KEYS[ACTIONS[i]] for i, p in enumerate(prob) if p >= a.thr]
             # 每 0.5s 无条件重发：游戏失焦会自动松键，光靠"变化才发"会以为还按着
             if time.monotonic() - last_send >= 0.5:
                 keys_changed = True
@@ -177,15 +184,17 @@ def main() -> None:
                             time.sleep(0.05)
                             try:
                                 b.keys(keys)
-                            except Exception:  # noqa: BLE001
-                                continue
+                                send_fail = 0
+                            except Exception as e2:  # noqa: BLE001
+                                send_fail += 1
+                                if send_fail in (1, 30, 300):
+                                    print(f"[注入失败x{send_fail}] {e2} | fg={window.is_foreground(hwnd)}")
                         else:
-                            continue
+                            send_fail += 1
                 hold = keys
                 last_send = time.monotonic()
             for i, p in enumerate(prob):
                 duty[ACTIONS[i]] += int(p >= a.thr)
-            n_sent += 1
             if logf:
                 logf.write(json.dumps({"t": round(time.monotonic() - t0, 3), "inf_ms": round(inf_ms, 2),
                                        "prob": [round(float(p), 3) for p in prob], "keys": keys}) + "\n")
@@ -211,6 +220,9 @@ def main() -> None:
     el = time.monotonic() - t0
     print(f"\n推理 {n_sent} 次 / {el:.1f}s = {n_sent / el:.1f} Hz")
     print("占空比", {k: round(v / max(n_sent, 1), 2) for k, v in duty.items()})
+    print(f"注入失败 {send_fail} 次")
+    print(f"主循环 {iters if 'iters' in dir() else -1} 次，跳过 {skips if 'skips' in dir() else -1} 次，"
+          f"采集帧 {cap.n}，采集异常 {cap.errs} {cap.last_err}")
     if cap.errs:
         print(f"采集异常 {cap.errs} 次，最后一次: {cap.last_err}")
 

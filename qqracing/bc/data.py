@@ -108,3 +108,14 @@ if __name__ == "__main__":
     if len(ds):
         x, y = ds[0]
         print("x", tuple(x.shape), "y", y.tolist())
+
+
+# 动作 -> 实际按键名（bridge 的 SCAN 表只认这些）
+ACTION_KEYS: dict[str, str] = {
+    "accel": "UP",
+    "brake": "DOWN",
+    "left": "LEFT",
+    "right": "RIGHT",
+    "drift": "SHIFT",
+    "item": "CTRL",
+}
