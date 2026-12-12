@@ -1,0 +1,129 @@
+"""人工演示录制：只采集画面 + 轮询你的真实按键，不注入任何输入。
+
+用途：行为克隆（BC）的训练数据。你手动跑圈，它记录 (帧, 按键) 对。
+
+    python -m tools.record_demo --secs 180 --hz 20
+    python -m tools.record_demo --secs 60 --hz 20 --size 640x360
+
+产出 data/demos/<ts>/
+    frames/000123_12.34.jpg     (时间戳命名，便于对齐)
+    demo.jsonl                  {t, frame, accel, brake, left, right, drift, item}
+    meta.json
+
+按键用 GetAsyncKeyState 全局轮询（不挂钩子、不注入、ACE 不感知），
+WASD 与方向键都映射到同一组动作，漂移 SHIFT/Q、道具 CTRL/E。
+"""
+from __future__ import annotations
+
+import argparse
+import ctypes
+import json
+import time
+from pathlib import Path
+
+import cv2
+
+from qqracing.vision.capture import enable_dpi_awareness
+from qqracing.vision.obs import ObsGrabber
+
+DATA = Path(__file__).resolve().parent.parent / "data"
+user32 = ctypes.WinDLL("user32", use_last_error=True)
+
+# 动作 -> 物理键 VK 列表
+ACTIONS = {
+    "accel": (0x57, 0x26),        # W / UP
+    "brake": (0x53, 0x28),        # S / DOWN
+    "left": (0x41, 0x25),         # A / LEFT
+    "right": (0x44, 0x27),        # D / RIGHT
+    "drift": (0x10, 0x51),        # SHIFT / Q
+    "item": (0x11, 0x45),         # CTRL / E
+}
+
+
+def pressed(vks: tuple[int, ...]) -> bool:
+    return any(user32.GetAsyncKeyState(vk) & 0x8000 for vk in vks)
+
+
+def snapshot() -> dict[str, int]:
+    return {name: int(pressed(vks)) for name, vks in ACTIONS.items()}
+
+
+def wait_obs(timeout: float = 90.0):
+    """等 OBS WebSocket 就绪（刚启动时会返回 207）。"""
+    from qqracing.vision.obs import ObsLink
+
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < timeout:
+        try:
+            link = ObsLink()
+            link.current_scene()
+            return link
+        except Exception as e:  # noqa: BLE001
+            print(f"  等待 OBS ... {type(e).__name__}: {str(e)[:60]}")
+            time.sleep(3)
+    raise SystemExit("OBS 未就绪：确认 OBS 已启动且 WebSocket 已启用")
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--secs", type=float, default=120)
+    ap.add_argument("--hz", type=float, default=20.0, help="落盘帧率")
+    ap.add_argument("--size", default="640x360", help="落盘尺寸 WxH")
+    ap.add_argument("--run-id", default=None)
+    ap.add_argument("--preview", action="store_true", help="显示实时窗口(会抢焦点，勿用)")
+    a = ap.parse_args()
+
+    w, h = (int(x) for x in a.size.lower().split("x"))
+    run_id = a.run_id or time.strftime("%Y%m%d_%H%M%S")
+    out = DATA / "demos" / run_id
+    (out / "frames").mkdir(parents=True, exist_ok=True)
+
+    enable_dpi_awareness()
+    log = (out / "demo.jsonl").open("w", encoding="utf-8")
+    meta = {"run_id": run_id, "hz": a.hz, "size": [w, h], "actions": list(ACTIONS)}
+    (out / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    print(f"录制到 {out}")
+    print(f"{a.secs:.0f}s @ {a.hz:.0f}Hz, {w}x{h} —— 现在去开车，Ctrl+C 提前结束\n")
+
+    n = 0
+    t0 = time.monotonic()
+    nxt = 0.0
+    counts = {k: 0 for k in ACTIONS}
+    link = wait_obs()
+    with ObsGrabber(backend="vcam", size=(1280, 800), link=link) as g:
+        try:
+            while time.monotonic() - t0 < a.secs:
+                el = time.monotonic() - t0
+                keys = snapshot()
+                img = g.grab().image
+                if el >= nxt:
+                    small = cv2.resize(img, (w, h), interpolation=cv2.INTER_AREA)
+                    name = f"{n:06d}_{el:07.2f}.jpg"
+                    cv2.imwrite(str(out / "frames" / name), small, [cv2.IMWRITE_JPEG_QUALITY, 88])
+                    log.write(json.dumps({"t": round(el, 3), "f": name, **keys}) + "\n")
+                    for k, v in keys.items():
+                        counts[k] += v
+                    n += 1
+                    nxt = el + 1.0 / a.hz
+                if a.preview:
+                    cv2.imshow("rec", img)
+                    if cv2.waitKey(1) == 27:
+                        break
+        except KeyboardInterrupt:
+            print("\n[中断]")
+        finally:
+            log.close()
+            if a.preview:
+                cv2.destroyAllWindows()
+
+    dur = time.monotonic() - t0
+    ratio = {k: round(v / max(n, 1), 2) for k, v in counts.items()}
+    print(f"\n录制 {dur:.1f}s，{n} 帧 -> {out}")
+    print(f"按键占空比: {ratio}")
+    if sum(counts.values()) == 0:
+        print("!! 全程没检测到任何按键：检查窗口是否前台 / 是否用 WASD 或方向键")
+
+
+if __name__ == "__main__":
+    main()
