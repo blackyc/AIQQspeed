@@ -135,20 +135,33 @@ class ObsGrabber:
             raise ValueError(f"未知 backend: {backend}")
 
     def _open_cam(self, idx: int | None) -> cv2.VideoCapture:
-        candidates = [idx] if idx is not None else list(range(6))
-        for i in candidates:
-            cap = cv2.VideoCapture(i, cv2.CAP_DSHOW)
-            if not cap.isOpened():
+        """打开虚拟摄像头。OBS 刚启动/刚开 vcam 时设备要几秒才可用，必须重试。"""
+        deadline = time.monotonic() + 25.0
+        last_err = ""
+        while time.monotonic() < deadline:
+            candidates = [idx] if idx is not None else list(range(6))
+            for i in candidates:
+                cap = cv2.VideoCapture(i, cv2.CAP_DSHOW)
+                if not cap.isOpened():
+                    cap.release()
+                    continue
+                if self.size:
+                    cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.size[0])
+                    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.size[1])
+                ok, fr = cap.read()
+                if ok and fr is not None and fr.mean() > 1:
+                    return cap
+                last_err = "读到空帧" if ok else "read 失败"
                 cap.release()
-                continue
-            if self.size:
-                cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.size[0])
-                cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.size[1])
-            ok, fr = cap.read()
-            if ok and fr is not None and fr.mean() > 1:
-                return cap
-            cap.release()
-        raise RuntimeError("打开 OBS 虚拟摄像头失败（OBS 菜单 右下『启动虚拟摄像机』是否开启？）")
+            try:  # 期间反复拉起 vcam
+                self.link.vcam(True)
+            except Exception:  # noqa: BLE001
+                pass
+            time.sleep(1.5)
+        raise RuntimeError(
+            f"打开 OBS 虚拟摄像头失败（{last_err}）：确认 OBS 右下『启动虚拟摄像机』已开，"
+            "且 OBS 以管理员身份运行"
+        )
 
     def grab(self) -> Frame:
         if self.backend == "vcam":
