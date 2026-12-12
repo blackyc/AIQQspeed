@@ -15,7 +15,7 @@ from pathlib import Path
 
 import numpy as np
 
-from ..vision.ui import race_score
+from .vision.ui import race_score
 
 FINISH_MISS = 8
 CALIB = Path(__file__).resolve().parents[2] / "data" / "lap_calib.json"

@@ -51,7 +51,7 @@ def latest_model() -> Path | None:
 
 
 def run_once(net, dev, ck, cap, bridge, out: Path, secs: float, save_hz: float,
-             size: tuple[int, int]) -> dict:
+             size: tuple[int, int], hwnd: int | None = None) -> dict:
     """开一圈：等 HUD 出现 -> 推理驱动 -> 等 HUD 消失。"""
     w, h = size
     win = ck["args"]["window"]
@@ -71,6 +71,8 @@ def run_once(net, dev, ck, cap, bridge, out: Path, secs: float, save_hz: float,
             time.sleep(0.01)
             continue
         img = fr[-1]
+        if not window.is_foreground(hwnd):
+            window.focus(hwnd)
         state = timer.update(img)
         if state == "finished":
             break
@@ -185,12 +187,28 @@ def main() -> None:
         for r in range(1, a.rounds + 1):
             print(f"\n===== 第 {r}/{a.rounds} 圈 =====")
             if a.auto_start:
-                window.focus(window.find_window())
-                b.click(*BTN_START)
-                print("已点开始，等待 HUD ...")
-                time.sleep(1.0)
+                hwnd = window.find_window()
+                for attempt in range(5):
+                    window.focus(hwnd)
+                    time.sleep(0.3)
+                    b.click(*BTN_START)
+                    print(f"已点开始（第{attempt + 1}次），等待 HUD ...")
+                    t_chk = time.time()
+                    started = False
+                    while time.time() - t_chk < 6:
+                        if not window.is_foreground(hwnd):
+                            window.focus(hwnd)
+                        fr = cap.latest()
+                        if fr and race_score(fr[-1]) > 0.8:
+                            started = True
+                            break
+                        time.sleep(0.2)
+                    if started:
+                        print("已进入比赛画面")
+                        break
             out = DEMOS / f"demo_sp_{gen}_{r:02d}"
-            res = run_once(net, dev, ck, cap, b, out, a.secs, a.save_hz, size)
+            res = run_once(net, dev, ck, cap, b, out, a.secs, a.save_hz, size,
+                           window.find_window())
             lap = res["lap"]
             print(f"圈速 {lap if lap is None else round(lap, 2)}s | 原始 {res['raw']}s | "
                   f"帧 {res['frames']} | 用时 {res['secs']}s")
