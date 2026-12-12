@@ -1,0 +1,8 @@
+road
+car_self
+car_other
+minimap
+speed_hud
+nitro_hud
+obstacle
+shortcut

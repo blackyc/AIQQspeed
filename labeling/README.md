@@ -85,3 +85,39 @@ anylabeling
 
 - 人工跑几圈好成绩，用 `tools/race_loop.py` 只录不控（`--key ""`）拿到干净演示帧
 - 或先标注现有起跑帧把流程跑通，等采集侧能跑完整圈再扩样本
+
+## 已装好的启动方式（2026-12-13）
+
+X-AnyLabeling 独立装在 `C:/Users/tabe/Desktop/X-AnyLabeling`（**独立的 venv**，
+不污染项目环境）：anylabeling 0.4.44 + PyQt6 6.12.1 + onnxruntime 1.32.0 + osam(SAM)。
+
+直接双击：
+
+```bat
+labeling\start_anylabeling.bat
+```
+
+等价命令（已内置到 bat 里）：
+
+```bat
+anylabeling labeling\dataset\images ^
+  --labels labeling\classes.txt ^
+  --output labeling\dataset\labels ^
+  --autosave --nodata --validatelabel exact --theme dark
+```
+
+参数含义：
+
+| 参数 | 作用 |
+|---|---|
+| `--labels classes.txt` | 锁定 8 个类名，不允许手输错字 |
+| `--output` | 标注 JSON 和图片同目录分离，机器可读路径固定 |
+| `--autosave` | 切图自动存，避免手滑丢框 |
+| `--nodata` | **不把图片 base64 塞进 JSON**，否则每个 json 几 MB |
+| `--validatelabel exact` | 类别必须精确匹配 classes.txt |
+
+`classes.txt` 由 `schema.yaml` 生成，改 schema 后重新生成一次：
+
+```bat
+.venv\Scripts\python.exe -c "import yaml;d=yaml.safe_load(open('labeling/schema.yaml',encoding='utf-8'));open('labeling/classes.txt','w',encoding='utf-8').write('\n'.join(c['name'] for c in sorted(d['classes'],key=lambda x:x['id']))+'\n')"
+```
