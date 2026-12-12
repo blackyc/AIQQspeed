@@ -148,7 +148,9 @@ def main() -> None:
                     for k, v in keys.items():
                         counts[k] += v
                     n += 1
-                    nxt = el + 1.0 / a.hz
+                    nxt += 1.0 / a.hz
+                    if nxt < el:  # 落后太多就不追，避免连拍
+                        nxt = el + 1.0 / a.hz
                 if a.preview:
                     cv2.imshow("rec", img)
                     if cv2.waitKey(1) == 27:
@@ -162,6 +164,25 @@ def main() -> None:
 
     keysrc.close()
     dur = time.monotonic() - t0
+    # 用落盘记录的真实时间戳算实测采样率，回写 meta（历史数据：声明 20Hz，实测 15.87Hz）
+    try:
+        ts = []
+        with (out / "demo.jsonl").open("r", encoding="utf-8") as fp:
+            for line in fp:
+                line = line.strip()
+                if line:
+                    ts.append(json.loads(line)["t"])
+        dts = sorted(round((b - a) * 1000, 1) for a, b in zip(ts, ts[1:]))
+        med = dts[len(dts) // 2] if dts else 0.0
+        measured = round(1000.0 / med, 2) if med else 0.0
+        meta.update({"hz": a.hz, "hz_declared": a.hz, "hz_measured": measured,
+                     "frames": len(ts), "duration_s": round(dur, 2)})
+        (out / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+        if measured and abs(measured - a.hz) / a.hz > 0.10:
+            print(f"!! 实测 {measured}Hz 与目标 {a.hz}Hz 偏差 >10%："
+                  f"按帧序号定义的时序偏移会失真，重训前先看 docs/demo_timing_analysis.md")
+    except Exception as e:
+        print(f"[warn] 回写实测帧率失败: {e}")
     ratio = {k: round(v / max(n, 1), 2) for k, v in counts.items()}
     print(f"\n录制 {dur:.1f}s，{n} 帧 -> {out}")
     print(f"按键占空比: {ratio}")
