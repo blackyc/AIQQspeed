@@ -61,11 +61,13 @@ def main() -> None:
     ap.add_argument("--size", default="320x180")
     ap.add_argument("--val", type=float, default=0.2)
     ap.add_argument("--width", type=int, default=32)
+    ap.add_argument("--skip-start", type=float, default=0.0,
+                    help="跳过每条演示开头 N 秒（起步点飘这类失败示范不要学）")
     a = ap.parse_args()
     w, h = (int(x) for x in a.size.lower().split("x"))
 
     a.size_list = [w, h]
-    ds = DemoDataset(window=a.window, size=(w, h))
+    ds = DemoDataset(window=a.window, size=(w, h), skip_start=a.skip_start)
     summ = ds.summary()
     print("数据集:", json.dumps(summ, ensure_ascii=False))
     if len(ds) < 50:

@@ -53,7 +53,8 @@ def load_demo(demo: Path, only_race: bool = True) -> list[dict]:
 
 class DemoDataset(Dataset):
     def __init__(self, window: int = 3, size: tuple[int, int] = (160, 90),
-                 stride: int = 1, only_race: bool = True, demos: list[str] | None = None) -> None:
+                 stride: int = 1, only_race: bool = True, demos: list[str] | None = None,
+                 skip_start: float = 0.0) -> None:
         self.window = window
         self.size = size
         self.samples: list[Sample] = []
@@ -67,7 +68,10 @@ class DemoDataset(Dataset):
             # 全零 = 按键没采到（UIPI），这种录制直接丢弃，否则模型学到"永远不动"
             if sum(r[a] for r in rows for a in ACTIONS) == 0:
                 continue
+            t_race0 = rows[0].get("t", 0.0)
             for i in range(window - 1, len(rows), stride):
+                if skip_start and rows[i].get("t", 0.0) - t_race0 < skip_start:
+                    continue
                 win = rows[i - window + 1: i + 1]
                 act = np.array([win[-1][a] for a in ACTIONS], dtype=np.float32)
                 self.samples.append(Sample([w["path"] for w in win], act, d.name))

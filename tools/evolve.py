@@ -50,8 +50,12 @@ def latest_model() -> Path | None:
     return ms[-1] if ms else None
 
 
+START_BOOST_SECS = 1.2   # 起步交给规则的时长，之后交模型
+
+
 def run_once(net, dev, ck, cap, bridge, out: Path, secs: float, save_hz: float,
-             size: tuple[int, int], hwnd: int | None = None) -> dict:
+             size: tuple[int, int], hwnd: int | None = None,
+             nitro_key: str = "SPACE", use_boost: bool = True) -> dict:
     """开一圈：等 HUD 出现 -> 推理驱动 -> 等 HUD 消失。"""
     w, h = size
     win = ck["args"]["window"]
@@ -81,6 +85,19 @@ def run_once(net, dev, ck, cap, bridge, out: Path, secs: float, save_hz: float,
             break
         if state == "wait":
             time.sleep(0.01)
+            continue
+
+        # ---- 起步规则：不学模型，直接踩油门 + 精准喷一次 ----
+        # 起步点飘是毫秒级时机，BC 学不到，交给固定规则更稳。
+        since_go = time.monotonic() - (timer.t_go or time.monotonic())
+        if use_boost and since_go < START_BOOST_SECS:
+            try:
+                bridge.keys(["UP"])
+                if 0.30 < since_go < 0.42:      # 起步喷窗口
+                    bridge.tap(nitro_key, 0.06)
+            except Exception:  # noqa: BLE001
+                pass
+            time.sleep(1 / 60)
             continue
 
         # 卡墙判定：画面几乎不动持续 2.5s -> 按 R 复位到地图中间
