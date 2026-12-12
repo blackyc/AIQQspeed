@@ -57,13 +57,14 @@ def main() -> None:
     ap.add_argument("--epochs", type=int, default=30)
     ap.add_argument("--bs", type=int, default=64)
     ap.add_argument("--lr", type=float, default=1e-3)
-    ap.add_argument("--window", type=int, default=3)
-    ap.add_argument("--size", default="160x90")
+    ap.add_argument("--window", type=int, default=5)
+    ap.add_argument("--size", default="320x180")
     ap.add_argument("--val", type=float, default=0.2)
     ap.add_argument("--width", type=int, default=32)
     a = ap.parse_args()
     w, h = (int(x) for x in a.size.lower().split("x"))
 
+    a.size_list = [w, h]
     ds = DemoDataset(window=a.window, size=(w, h))
     summ = ds.summary()
     print("数据集:", json.dumps(summ, ensure_ascii=False))
@@ -113,7 +114,7 @@ def main() -> None:
         acc = correct / max(1, total)
         if vl < best:
             best = vl
-            torch.save({"model": net.state_dict(), "args": vars(a),
+            torch.save({"model": net.state_dict(), "args": {**{k: v for k, v in vars(a).items() if k != "size_list"}, "size": [w, h]},
                         "duty": summ["duty"], "actions": ACTIONS}, ckpt)
         if ep % 5 == 0 or ep == 1:
             print(f"ep{ep:3d} loss {tl:.4f} val {vl:.4f} "

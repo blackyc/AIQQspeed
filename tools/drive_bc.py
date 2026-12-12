@@ -69,7 +69,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", required=True)
     ap.add_argument("--secs", type=float, default=60)
-    ap.add_argument("--size", default="160x90", help="必须与训练一致")
+    ap.add_argument("--size", default=None, help="默认取模型里的 size")
     ap.add_argument("--thr", type=float, default=0.5, help="动作阈值")
     ap.add_argument("--hz", type=float, default=60)
     ap.add_argument("--dry", action="store_true", help="只推理不注入")
@@ -80,8 +80,12 @@ def main() -> None:
     a = ap.parse_args()
     w, h = (int(x) for x in a.size.lower().split("x"))
 
+
     enable_dpi_awareness()
     ck = torch.load(a.model, map_location="cuda" if torch.cuda.is_available() else "cpu")
+    if not a.size:
+        a.size = "x".join(str(v) for v in ck["args"].get("size", [160, 90]))
+        w, h = (int(x) for x in a.size.split("x"))
     window_n = ck["args"]["window"]
     net = BCNet(in_ch=3 * window_n, n_out=len(ACTIONS), width=ck["args"]["width"])
     net.load_state_dict(ck["model"])
