@@ -1,0 +1,184 @@
+"""闭环驾驶：OBS 采集线程 + BC 模型推理 + 提权桥注入。
+
+架构（解决单线程只有 43fps 的问题）：
+    采集线程 60fps 不断读 vcam -> 最新 3 帧放进环形缓冲
+    主线程按自己节奏取「最新」3 帧推理 -> 直接注入，不等待采集
+
+    python -m tools.drive_bc --model data/models/bc_xxx.pt --secs 60
+    python -m tools.drive_bc --dry            # 只推理不注入
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import threading
+import time
+from collections import deque
+from pathlib import Path
+
+import cv2
+import numpy as np
+import torch
+
+from qqracing.bc.data import ACTIONS
+from qqracing.bridge.client import Bridge
+from qqracing.game import window
+from qqracing.vision.capture import enable_dpi_awareness
+from qqracing.vision.obs import ObsGrabber
+from tools.train_bc import BCNet
+
+ROOT = Path(__file__).resolve().parent.parent
+DATA = ROOT / "data"
+
+
+class Capture:
+    """独立线程读 vcam，只保留最近 3 帧（不阻塞主循环）。"""
+
+    def __init__(self, size=(1280, 800)) -> None:
+        self.buf: deque[np.ndarray] = deque(maxlen=3)
+        self.stop_flag = False
+        self.n = 0
+        self.g = ObsGrabber(backend="vcam", size=size)
+        self.th = threading.Thread(target=self._loop, daemon=True)
+
+    def _loop(self) -> None:
+        while not self.stop_flag:
+            try:
+                self.buf.append(self.g.grab().image)
+                self.n += 1
+            except Exception:  # noqa: BLE001
+                time.sleep(0.01)
+
+    def start(self) -> None:
+        self.th.start()
+
+    def latest(self) -> list[np.ndarray]:
+        return list(self.buf)
+
+    def close(self) -> None:
+        self.stop_flag = True
+        self.th.join(timeout=1.0)
+        self.g.close()
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--model", required=True)
+    ap.add_argument("--secs", type=float, default=60)
+    ap.add_argument("--size", default="160x90", help="必须与训练一致")
+    ap.add_argument("--thr", type=float, default=0.5, help="动作阈值")
+    ap.add_argument("--hz", type=float, default=60)
+    ap.add_argument("--dry", action="store_true", help="只推理不注入")
+    ap.add_argument("--log", default=None)
+    ap.add_argument("--auto-start", action="store_true",
+                    help="先在房间点开始游戏，等画面进入比赛后再接管")
+    ap.add_argument("--wait-race", type=float, default=40.0, help="等待进入比赛的秒数上限")
+    a = ap.parse_args()
+    w, h = (int(x) for x in a.size.lower().split("x"))
+
+    enable_dpi_awareness()
+    ck = torch.load(a.model, map_location="cuda" if torch.cuda.is_available() else "cpu")
+    window_n = ck["args"]["window"]
+    net = BCNet(in_ch=3 * window_n, n_out=len(ACTIONS), width=ck["args"]["width"])
+    net.load_state_dict(ck["model"])
+    dev = "cuda" if torch.cuda.is_available() else "cpu"
+    net = net.to(dev).eval()
+    print(f"模型 {a.model} | window {window_n} | 输入 {w}x{h} | device {dev}")
+
+    hwnd = window.find_window()
+    if not hwnd:
+        raise SystemExit("游戏未运行")
+    window.focus(hwnd)
+    time.sleep(0.5)
+
+    if a.auto_start:
+        from qqracing.race import BTN_START
+
+        tb = Bridge()
+        tb.connect()
+        tb.click(*BTN_START)
+        tb.close()
+        print("已点开始游戏，等待进入比赛 ...")
+
+    logf = open(a.log, "w", encoding="utf-8") if a.log else None
+    cap = Capture()
+    cap.start()
+    time.sleep(1.0)
+
+    b = Bridge()
+    b.connect()
+    print(f"桥 admin={b.info().get('is_admin')} | dry={a.dry}")
+
+    if a.auto_start:
+        from qqracing.vision.ui import detect
+
+        t_end = time.monotonic() + a.wait_race
+        while time.monotonic() < t_end:
+            fr = cap.latest()
+            if len(fr) >= 2 and detect(fr[-1], fr[-2]).name == "race":
+                print(f"进入比赛，接管（等待 {a.wait_race - (t_end - time.monotonic()):.1f}s）")
+                break
+            time.sleep(0.2)
+        else:
+            print("[警告] 超时未见比赛画面，仍按当前帧开始推理")
+    print(f"跑 {a.secs:.0f}s @ {a.hz:.0f}Hz，Ctrl+C 停止\n")
+
+    n_sent = 0
+    t0 = time.monotonic()
+    nxt = t0
+    hold: list[str] = []
+    duty = {k: 0 for k in ACTIONS}
+    try:
+        while time.monotonic() - t0 < a.secs:
+            frames = cap.latest()
+            if len(frames) < window_n:
+                time.sleep(0.01)
+                continue
+            x = np.concatenate(
+                [cv2.cvtColor(cv2.resize(f, (w, h), interpolation=cv2.INTER_AREA),
+                              cv2.COLOR_BGR2RGB) for f in frames[-window_n:]],
+                axis=2,
+            )
+            t_inf = time.perf_counter()
+            with torch.no_grad():
+                xt = torch.from_numpy(x).permute(2, 0, 1).float().div(255).unsqueeze(0).to(dev)
+                prob = torch.sigmoid(net(xt)).squeeze(0).cpu().numpy()
+            inf_ms = (time.perf_counter() - t_inf) * 1000
+
+            keys = [ACTIONS[i] for i, p in enumerate(prob) if p >= a.thr]
+            if keys != hold:
+                if not a.dry:
+                    b.keys(keys)
+                hold = keys
+            for i, p in enumerate(prob):
+                duty[ACTIONS[i]] += int(p >= a.thr)
+            n_sent += 1
+            if logf:
+                logf.write(json.dumps({"t": round(time.monotonic() - t0, 3), "inf_ms": round(inf_ms, 2),
+                                       "prob": [round(float(p), 3) for p in prob], "keys": keys}) + "\n")
+
+            nxt += 1.0 / a.hz
+            sl = nxt - time.monotonic()
+            if sl > 0:
+                time.sleep(sl)
+            else:
+                nxt = time.monotonic()
+    except KeyboardInterrupt:
+        print("\n[中断]")
+    finally:
+        try:
+            b.release()
+            b.close()
+        except Exception:  # noqa: BLE001
+            pass
+        cap.close()
+        if logf:
+            logf.close()
+
+    el = time.monotonic() - t0
+    print(f"\n推理 {n_sent} 次 / {el:.1f}s = {n_sent / el:.1f} Hz")
+    print("占空比", {k: round(v / max(n_sent, 1), 2) for k, v in duty.items()})
+
+
+if __name__ == "__main__":
+    main()
