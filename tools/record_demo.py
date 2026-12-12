@@ -25,6 +25,7 @@ import cv2
 
 from qqracing.vision.capture import enable_dpi_awareness
 from qqracing.vision.obs import ObsGrabber
+from qqracing.vision.ui import race_score
 
 DATA = Path(__file__).resolve().parent.parent / "data"
 user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -107,7 +108,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--secs", type=float, default=120)
     ap.add_argument("--hz", type=float, default=20.0, help="落盘帧率")
-    ap.add_argument("--size", default="640x360", help="落盘尺寸 WxH")
+    ap.add_argument("--size", default="1280x800", help="落盘尺寸 WxH（默认原生分辨率）")
     ap.add_argument("--run-id", default=None)
     ap.add_argument("--preview", action="store_true", help="显示实时窗口(会抢焦点，勿用)")
     ap.add_argument("--no-bridge", action="store_true", help="不用提权桥，本地轮询按键")
@@ -139,10 +140,11 @@ def main() -> None:
                 keys = keysrc.read()
                 img = g.grab().image
                 if el >= nxt:
-                    small = cv2.resize(img, (w, h), interpolation=cv2.INTER_AREA)
+                    small = img if (w, h) == (img.shape[1], img.shape[0]) else cv2.resize(img, (w, h), interpolation=cv2.INTER_AREA)
                     name = f"{n:06d}_{el:07.2f}.jpg"
                     cv2.imwrite(str(out / "frames" / name), small, [cv2.IMWRITE_JPEG_QUALITY, 88])
-                    log.write(json.dumps({"t": round(el, 3), "f": name, **keys}) + "\n")
+                    log.write(json.dumps({"t": round(el, 3), "f": name,
+                                          "rs": round(float(race_score(img)), 3), **keys}) + "\n")
                     for k, v in keys.items():
                         counts[k] += v
                     n += 1
