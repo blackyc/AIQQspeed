@@ -262,8 +262,9 @@ def main() -> None:
                 or (lap is None and a.relax >= 10)
             if keep:
                 kept.append({"run": out.name, "lap": lap})
-                print(f"[保留] 达标（最快 {best.get('best')} +{a.relax}s 内）")
-                if best.get("best") is None or lap < best["best"]:
+                print(f"[保留] {('圈速 %.2fs' % lap) if lap else '未跑完(经验样本)'}"
+                      f"（最快 {best.get('best')} +{a.relax}s 内）")
+                if lap is not None and (best.get("best") is None or lap < best["best"]):
                     best.update({"best": round(lap, 2), "by": out.name})
                     save_best(best)
                     print(f"[新纪录] {best['best']}s")
