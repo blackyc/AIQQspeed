@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import time
 from pathlib import Path
 
@@ -84,13 +85,18 @@ def main() -> None:
     pos_weight = ((1 - duty) / duty).clamp(0.2, 20.0)
     lossf = nn.BCEWithLogitsLoss(pos_weight=pos_weight)
 
-    dl_tr = DataLoader(tr, batch_size=a.bs, shuffle=True, num_workers=0)
-    dl_va = DataLoader(va, batch_size=a.bs, shuffle=False, num_workers=0)
+    nw = min(6, max(0, (os.cpu_count() or 4) - 2))
+    dl_tr = DataLoader(tr, batch_size=a.bs, shuffle=True, num_workers=nw,
+                       pin_memory=(dev == "cuda"), persistent_workers=nw > 0, drop_last=True)
+    dl_va = DataLoader(va, batch_size=a.bs, shuffle=False, num_workers=nw,
+                       pin_memory=(dev == "cuda"), persistent_workers=nw > 0)
+    print(f"DataLoader workers={nw} | device={dev}")
 
     best = 1e9
     OUT.mkdir(parents=True, exist_ok=True)
     ckpt = OUT / f"bc_{time.strftime('%Y%m%d_%H%M%S')}.pt"
     for ep in range(1, a.epochs + 1):
+        t_ep = time.time()
         net.train()
         tl = 0.0
         for x, y in dl_tr:
@@ -119,6 +125,7 @@ def main() -> None:
             torch.save({"model": net.state_dict(), "args": {**{k: v for k, v in vars(a).items() if k != "size_list"}, "size": [w, h]},
                         "duty": summ["duty"], "actions": ACTIONS}, ckpt)
         if ep % 5 == 0 or ep == 1:
+            print(f"  (ep{ep} 耗时 {time.time() - t_ep:.1f}s)")
             print(f"ep{ep:3d} loss {tl:.4f} val {vl:.4f} "
                   f"acc " + " ".join(f"{k}:{v:.2f}" for k, v in zip(ACTIONS, acc)))
 

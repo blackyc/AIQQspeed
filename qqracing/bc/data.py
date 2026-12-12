@@ -17,6 +17,7 @@ import torch
 from torch.utils.data import Dataset
 
 ACTIONS = ["accel", "brake", "left", "right", "drift", "item"]
+CACHE = Path(__file__).resolve().parents[2] / "data" / "cache"
 DEMOS = Path(__file__).resolve().parents[2] / "data" / "demos"
 
 
@@ -51,6 +52,29 @@ def load_demo(demo: Path, only_race: bool = True) -> list[dict]:
     return rows
 
 
+def build_cache(demo: Path, size: tuple[int, int], rows: list[dict]) -> Path:
+    """把整段演示预解码成 .npy（N,H,W,3 uint8），避免训练时反复解 JPEG。"""
+    CACHE.mkdir(parents=True, exist_ok=True)
+    w, h = size
+    out = CACHE / f"{demo.name}_{w}x{h}.npy"
+    meta = CACHE / f"{demo.name}_{w}x{h}.json"
+    if out.exists() and meta.exists():
+        return out
+    arr = np.zeros((len(rows), h, w, 3), dtype=np.uint8)
+    for i, r in enumerate(rows):
+        img = cv2.imread(str(r["path"]))
+        if img is None:
+            continue
+        img = cv2.resize(img, (w, h), interpolation=cv2.INTER_AREA)
+        arr[i] = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+    np.save(out, arr)
+    meta.write_text(json.dumps({"frames": [r["f"] for r in rows],
+                                "t": [r.get("t", 0.0) for r in rows],
+                                "act": [[r[a] for a in ACTIONS] for r in rows]},
+                               ensure_ascii=False), encoding="utf-8")
+    return out
+
+
 class DemoDataset(Dataset):
     def __init__(self, window: int = 3, size: tuple[int, int] = (160, 90),
                  stride: int = 1, only_race: bool = True, demos: list[str] | None = None,
@@ -58,6 +82,7 @@ class DemoDataset(Dataset):
         self.window = window
         self.size = size
         self.samples: list[Sample] = []
+        self.caches: dict = {}
         dirs = [d for d in sorted(DEMOS.glob("demo*")) if d.is_dir()]
         if not include_selfplay:
             # 自跑数据是模型的旧动作，混进来会把"只踩油门"这种坏习惯放大
@@ -72,12 +97,17 @@ class DemoDataset(Dataset):
             if sum(r[a] for r in rows for a in ACTIONS) == 0:
                 continue
             t_race0 = rows[0].get("t", 0.0)
+            cache = None
+            try:
+                cache = np.load(build_cache(d, size, rows), mmap_mode="r")
+                self.caches[d.name] = cache
+            except Exception:  # noqa: BLE001
+                cache = None
             for i in range(window - 1, len(rows), stride):
                 if skip_start and rows[i].get("t", 0.0) - t_race0 < skip_start:
                     continue
-                win = rows[i - window + 1: i + 1]
-                act = np.array([win[-1][a] for a in ACTIONS], dtype=np.float32)
-                self.samples.append(Sample([w["path"] for w in win], act, d.name))
+                act = np.array([rows[i][a] for a in ACTIONS], dtype=np.float32)
+                self.samples.append(Sample([(d.name, i)], act, d.name))
 
     def __len__(self) -> int:
         return len(self.samples)
@@ -91,9 +121,15 @@ class DemoDataset(Dataset):
 
     def __getitem__(self, i: int) -> tuple[torch.Tensor, torch.Tensor]:
         s = self.samples[i]
-        frames = [self._read(p) for p in s.frames]
-        x = np.concatenate(frames, axis=2)                     # H,W,3*N
-        x = torch.from_numpy(x).permute(2, 0, 1).float() / 255.0
+        name, idx = s.frames[-1]
+        cache = self.caches.get(name)
+        if cache is not None:
+            win = cache[max(0, idx - self.window + 1): idx + 1]
+            x = np.concatenate([f for f in win], axis=2)
+        else:
+            frames = [self._read(Path(p)) if isinstance(p, Path) else None for p in s.frames]
+            x = np.concatenate(frames, axis=2)
+        x = torch.from_numpy(np.ascontiguousarray(x)).permute(2, 0, 1).float() / 255.0
         return x, torch.from_numpy(s.actions)
 
     def summary(self) -> dict:
