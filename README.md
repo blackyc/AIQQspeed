@@ -65,3 +65,21 @@ start_bridge_admin.bat
 - 只读遥测，不写游戏内存、不改物理参数、不动文件与存档。
 - 不用于线上对局；仅本地离线单机。
 - 所有实验有超时与中止路径，异常必释放全部按键。
+
+## 文档索引
+
+| 文档 | 内容 |
+|---|---|
+| `docs/现状与核心问题.md` | 工程现状、失败模式、想请教的问题 |
+| `docs/v2执行计划.md` | v2 阶段划分与验收标准 |
+| `docs/v2进展-20261213.md` | 夜间离线批次：采样率 bug、重放工具、视觉对齐预研 |
+| `docs/demo_timing_analysis.md` | 演示数据时序/动作粒度分析（自动生成） |
+| `docs/matching_prestudy.md` | ORB vs 颜色直方图 对齐预研（自动生成） |
+
+## 离线可复现的两条命令
+
+```bash
+python -m tools.analyze_demo            # 重新生成时序报告
+python -m tools.replay_demo --demo demo5_021640 --dry   # 看重放时间轴，不注入
+python -m pytest tests -q               # 重放逻辑单测
+```
