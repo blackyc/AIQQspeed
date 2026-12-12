@@ -134,10 +134,29 @@ class ObsGrabber:
         else:
             raise ValueError(f"未知 backend: {backend}")
 
+    @staticmethod
+    def _probe(cap: "cv2.VideoCapture", timeout: float = 1.5):
+        """带超时的 read：被占用的虚拟摄像头会无限阻塞，必须能打断。"""
+        import threading
+
+        box: dict = {}
+
+        def rd() -> None:
+            try:
+                box["v"] = cap.read()
+            except Exception as e:  # noqa: BLE001
+                box["e"] = e
+
+        th = threading.Thread(target=rd, daemon=True)
+        th.start()
+        th.join(timeout)
+        return box.get("v", (False, None)), th.is_alive()
+
     def _open_cam(self, idx: int | None) -> cv2.VideoCapture:
         """打开虚拟摄像头。OBS 刚启动/刚开 vcam 时设备要几秒才可用，必须重试。"""
         deadline = time.monotonic() + 25.0
         last_err = ""
+        cycled = False
         while time.monotonic() < deadline:
             candidates = [idx] if idx is not None else list(range(6))
             for i in candidates:
@@ -148,13 +167,26 @@ class ObsGrabber:
                 if self.size:
                     cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.size[0])
                     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.size[1])
-                ok, fr = cap.read()
+                (ok, fr), hung = self._probe(cap)
+                if hung:
+                    last_err = "read 阻塞（设备被占用）"
+                    cap.release()
+                    break
                 if ok and fr is not None and fr.mean() > 1:
+                    if self.size and (fr.shape[1], fr.shape[0]) != tuple(self.size):
+                        pass  # 尺寸由上层 resize 处理，这里不拦
                     return cap
                 last_err = "读到空帧" if ok else "read 失败"
                 cap.release()
-            try:  # 期间反复拉起 vcam
-                self.link.vcam(True)
+            try:
+                if not cycled:      # 被占用时"关-开"一次复位设备
+                    self.link.vcam(False)
+                    time.sleep(1.5)
+                    self.link.vcam(True)
+                    time.sleep(3.0)
+                    cycled = True
+                else:
+                    self.link.vcam(True)
             except Exception:  # noqa: BLE001
                 pass
             time.sleep(1.5)
