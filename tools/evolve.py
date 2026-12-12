@@ -90,9 +90,16 @@ def run_once(net, dev, ck, cap, bridge, out: Path, secs: float, save_hz: float,
                 if still_since == 0.0:
                     still_since = time.monotonic()
                 elif time.monotonic() - still_since > 2.0:
-                    bridge.release()
-                    bridge.tap("R", 0.06)
-                    resets += 1
+                    try:
+                        bridge.release()
+                        bridge.tap("R", 0.06)
+                        resets += 1
+                    except Exception as e:  # noqa: BLE001
+                        if resets == 0:
+                            print(f"  [复位不可用] {e} —— 桥是旧版本，重启桥后才有 R 键")
+                        still_since = time.monotonic()
+                        time.sleep(0.5)
+                        continue
                     still_since = 0.0
                     print(f"  [复位] 卡墙 {resets} 次")
                     time.sleep(0.6)
