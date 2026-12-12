@@ -57,15 +57,19 @@ def race_score(img: np.ndarray) -> float:
     """
     if TPL_RACE is None:
         return 0.0
-    img = _fit(img)
-    roi = img[700:790, 1080:1280]
+    H0, W0 = img.shape[:2]
+    sx, sy = W0 / 1280.0, H0 / 800.0
+    tpl = TPL_RACE
+    tw, th = max(6, int(tpl.shape[1] * sx)), max(4, int(tpl.shape[0] * sy))
+    tpl_s = cv2.resize(tpl, (tw, th), interpolation=cv2.INTER_AREA)
+    roi = img[int(700 * sy):int(790 * sy), int(1080 * sx):int(1280 * sx)]
     off_x, off_y = 700, 790  # 占位，避免误用
     del off_x, off_y
     needle = TPL_RACE
     # 在右下角局部搜索，容忍 HUD 轻微位移
-    if roi.shape[0] < needle.shape[0] or roi.shape[1] < needle.shape[1]:
+    if roi.shape[0] < th or roi.shape[1] < tw:
         return 0.0
-    res = cv2.matchTemplate(roi, needle, cv2.TM_CCOEFF_NORMED)
+    res = cv2.matchTemplate(roi, tpl_s, cv2.TM_CCOEFF_NORMED)
     return float(res.max())
 
 

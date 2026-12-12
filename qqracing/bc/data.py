@@ -54,11 +54,14 @@ def load_demo(demo: Path, only_race: bool = True) -> list[dict]:
 class DemoDataset(Dataset):
     def __init__(self, window: int = 3, size: tuple[int, int] = (160, 90),
                  stride: int = 1, only_race: bool = True, demos: list[str] | None = None,
-                 skip_start: float = 0.0) -> None:
+                 skip_start: float = 0.0, include_selfplay: bool = False) -> None:
         self.window = window
         self.size = size
         self.samples: list[Sample] = []
         dirs = [d for d in sorted(DEMOS.glob("demo*")) if d.is_dir()]
+        if not include_selfplay:
+            # 自跑数据是模型的旧动作，混进来会把"只踩油门"这种坏习惯放大
+            dirs = [d for d in dirs if not d.name.startswith("demo_sp_")]
         if demos:
             dirs = [d for d in dirs if d.name in demos]
         for d in dirs:
