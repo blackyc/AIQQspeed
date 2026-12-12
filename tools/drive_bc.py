@@ -38,6 +38,8 @@ class Capture:
         self.buf: deque[np.ndarray] = deque(maxlen=3)
         self.stop_flag = False
         self.n = 0
+        self.errs = 0
+        self.last_err = ""
         self.g = ObsGrabber(backend="vcam", size=size)
         self.th = threading.Thread(target=self._loop, daemon=True)
 
@@ -46,8 +48,10 @@ class Capture:
             try:
                 self.buf.append(self.g.grab().image)
                 self.n += 1
-            except Exception:  # noqa: BLE001
-                time.sleep(0.01)
+            except Exception as e:  # noqa: BLE001
+                self.errs += 1
+                self.last_err = f"{type(e).__name__}: {e}"
+                time.sleep(0.05)
 
     def start(self) -> None:
         self.th.start()
@@ -123,10 +127,21 @@ def main() -> None:
             print("[警告] 超时未见比赛画面，仍按当前帧开始推理")
     print(f"跑 {a.secs:.0f}s @ {a.hz:.0f}Hz，Ctrl+C 停止\n")
 
+    t_wait = time.monotonic()
+    while len(cap.latest()) < window_n and time.monotonic() - t_wait < 6:
+        time.sleep(0.2)
+    if len(cap.latest()) < window_n:
+        print(f"[致命] 采集线程没拿到帧：errs={cap.errs} last={cap.last_err}")
+        print("       多半是另一个进程占着虚拟摄像头（残留 python），先关掉它再跑")
+        cap.close()
+        b.close()
+        return
+
     n_sent = 0
     t0 = time.monotonic()
     nxt = t0
     hold: list[str] = []
+    last_send = 0.0
     duty = {k: 0 for k in ACTIONS}
     try:
         while time.monotonic() - t0 < a.secs:
@@ -146,10 +161,28 @@ def main() -> None:
             inf_ms = (time.perf_counter() - t_inf) * 1000
 
             keys = [ACTIONS[i] for i, p in enumerate(prob) if p >= a.thr]
-            if keys != hold:
+            # 每 0.5s 无条件重发：游戏失焦会自动松键，光靠"变化才发"会以为还按着
+            if time.monotonic() - last_send >= 0.5:
+                keys_changed = True
+            else:
+                keys_changed = keys != hold
+            if keys_changed:
                 if not a.dry:
-                    b.keys(keys)
+                    try:
+                        b.keys(keys)
+                    except Exception as e:  # noqa: BLE001
+                        # 常见：终端抢走前台，桥拒绝注入。自愈一次再继续。
+                        if "焦点" in str(e) or "abort" in str(e).lower():
+                            window.focus(hwnd)
+                            time.sleep(0.05)
+                            try:
+                                b.keys(keys)
+                            except Exception:  # noqa: BLE001
+                                continue
+                        else:
+                            continue
                 hold = keys
+                last_send = time.monotonic()
             for i, p in enumerate(prob):
                 duty[ACTIONS[i]] += int(p >= a.thr)
             n_sent += 1
@@ -178,6 +211,8 @@ def main() -> None:
     el = time.monotonic() - t0
     print(f"\n推理 {n_sent} 次 / {el:.1f}s = {n_sent / el:.1f} Hz")
     print("占空比", {k: round(v / max(n_sent, 1), 2) for k, v in duty.items()})
+    if cap.errs:
+        print(f"采集异常 {cap.errs} 次，最后一次: {cap.last_err}")
 
 
 if __name__ == "__main__":
