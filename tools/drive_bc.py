@@ -74,6 +74,8 @@ def main() -> None:
     ap.add_argument("--hz", type=float, default=60)
     ap.add_argument("--dry", action="store_true", help="只推理不注入")
     ap.add_argument("--log", default=None)
+    ap.add_argument("--wait-only", action="store_true",
+                    help="不点开始，只等比赛画面出现后接管（开局由人点）")
     ap.add_argument("--auto-start", action="store_true",
                     help="先在房间点开始游戏，等画面进入比赛后再接管")
     ap.add_argument("--wait-race", type=float, default=40.0, help="等待进入比赛的秒数上限")
@@ -99,7 +101,7 @@ def main() -> None:
     window.focus(hwnd)
     time.sleep(0.5)
 
-    if a.auto_start:
+    if a.auto_start and not a.wait_only:
         from qqracing.race import BTN_START
 
         tb = Bridge()
@@ -119,7 +121,7 @@ def main() -> None:
     b.release()
     print(f"桥 admin={b.info().get('is_admin')} | dry={a.dry} | stop_flag 已清除")
 
-    if a.auto_start:
+    if a.auto_start or a.wait_only:
         from qqracing.vision.ui import detect
 
         t_end = time.monotonic() + a.wait_race
@@ -154,6 +156,8 @@ def main() -> None:
         iters = skips = 0
         while time.monotonic() - t0 < a.secs:
             iters += 1
+            if not window.is_foreground(hwnd):
+                window.focus(hwnd)
             frames = cap.latest()
             if len(frames) < window_n:
                 skips += 1
