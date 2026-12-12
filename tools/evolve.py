@@ -55,7 +55,7 @@ START_BOOST_SECS = 1.2   # 起步交给规则的时长，之后交模型
 
 def run_once(net, dev, ck, cap, bridge, out: Path, secs: float, save_hz: float,
              size: tuple[int, int], hwnd: int | None = None,
-             nitro_key: str = "SPACE", use_boost: bool = True) -> dict:
+             nitro_key: str = "W", use_boost: bool = True) -> dict:
     """开一圈：等 HUD 出现 -> 推理驱动 -> 等 HUD 消失。"""
     w, h = size
     win = ck["args"]["window"]
@@ -69,6 +69,8 @@ def run_once(net, dev, ck, cap, bridge, out: Path, secs: float, save_hz: float,
     prev_img = None
     still_since = 0.0
     resets = 0
+    prev_drift = False
+    boosts = 0
     n = 0
     next_shot = 0.0
     t0 = time.time()
@@ -132,6 +134,16 @@ def run_once(net, dev, ck, cap, bridge, out: Path, secs: float, save_hz: float,
             prob = torch.sigmoid(net(xt)).squeeze(0).cpu().numpy()
         keys = [ACTION_KEYS[ACTIONS[i]] for i, p in enumerate(prob) if p >= 0.5]
 
+        # 小喷规则：漂移结束的瞬间按 W（不松 ↑）——旧数据没有 nitro 标签，用规则兜底
+        drift_now = "SHIFT" in keys
+        if prev_drift and not drift_now:
+            try:
+                bridge.tap("W", 0.06)
+                boosts += 1
+            except Exception:  # noqa: BLE001
+                pass
+        prev_drift = drift_now
+
         if keys != hold or time.monotonic() - last_send > 0.5:
             try:
                 bridge.keys(keys)
@@ -153,7 +165,7 @@ def run_once(net, dev, ck, cap, bridge, out: Path, secs: float, save_hz: float,
     except Exception:  # noqa: BLE001
         pass
     return {"lap": timer.lap_time, "raw": timer.raw, "frames": n,
-            "secs": round(time.time() - t0, 1), "resets": resets}
+            "secs": round(time.time() - t0, 1), "resets": resets, "boosts": boosts}
 
 
 def main() -> None:
@@ -256,7 +268,7 @@ def main() -> None:
                            window.find_window())
             lap = res["lap"]
             print(f"圈速 {lap if lap is None else round(lap, 2)}s | 原始 {res['raw']}s | "
-                  f"帧 {res['frames']} | 用时 {res['secs']}s | 复位 {res.get('resets', 0)}次")
+                  f"帧 {res['frames']} | 用时 {res['secs']}s | 复位 {res.get('resets', 0)}次 | 小喷 {res.get('boosts', 0)}次")
 
             keep = (lap is not None and (best.get("best") is None or lap <= best["best"] + a.relax)) \
                 or (lap is None and a.relax >= 10)

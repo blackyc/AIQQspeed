@@ -16,7 +16,7 @@ import numpy as np
 import torch
 from torch.utils.data import Dataset
 
-ACTIONS = ["accel", "brake", "left", "right", "drift", "item"]
+ACTIONS = ["accel", "nitro", "brake", "left", "right", "drift", "item"]
 CACHE = Path(__file__).resolve().parents[2] / "data" / "cache"
 DEMOS = Path(__file__).resolve().parents[2] / "data" / "demos"
 
@@ -70,7 +70,7 @@ def build_cache(demo: Path, size: tuple[int, int], rows: list[dict]) -> Path:
     np.save(out, arr)
     meta.write_text(json.dumps({"frames": [r["f"] for r in rows],
                                 "t": [r.get("t", 0.0) for r in rows],
-                                "act": [[r[a] for a in ACTIONS] for r in rows]},
+                                "act": [[r.get(a, 0) for a in ACTIONS] for r in rows]},
                                ensure_ascii=False), encoding="utf-8")
     return out
 
@@ -94,7 +94,7 @@ class DemoDataset(Dataset):
             if len(rows) <= window:
                 continue
             # 全零 = 按键没采到（UIPI），这种录制直接丢弃，否则模型学到"永远不动"
-            if sum(r[a] for r in rows for a in ACTIONS) == 0:
+            if sum(r.get(a, 0) for r in rows for a in ACTIONS) == 0:
                 continue
             t_race0 = rows[0].get("t", 0.0)
             cache = None
@@ -106,7 +106,7 @@ class DemoDataset(Dataset):
             for i in range(window - 1, len(rows), stride):
                 if skip_start and rows[i].get("t", 0.0) - t_race0 < skip_start:
                     continue
-                act = np.array([rows[i][a] for a in ACTIONS], dtype=np.float32)
+                act = np.array([rows[i].get(a, 0) for a in ACTIONS], dtype=np.float32)
                 self.samples.append(Sample([(d.name, i)], act, d.name))
 
     def __len__(self) -> int:
@@ -129,8 +129,8 @@ class DemoDataset(Dataset):
         else:
             frames = [self._read(Path(p)) if isinstance(p, Path) else None for p in s.frames]
             x = np.concatenate(frames, axis=2)
-        # 只做 CPU 上最便宜的事：拼通道 + HWC->CHW + uint8；归一化留给 GPU
-        x = torch.from_numpy(np.ascontiguousarray(x)).permute(2, 0, 1).contiguous()
+        # 只拼通道，其余（HWC->CHW、归一化）全部留给 GPU，CPU 零多余拷贝
+        x = torch.from_numpy(x)
         return x, torch.from_numpy(s.actions)
 
     def summary(self) -> dict:
@@ -155,8 +155,11 @@ if __name__ == "__main__":
 
 
 # 动作 -> 实际按键名（bridge 的 SCAN 表只认这些）
+# 注意：QQ飞车是"两套并存"——↑ 是油门，W 是小喷，小喷时 ↑ 不松开。
+# 所以 accel 只映射 ↑，W 由"小喷规则"额外叠加，不能合并成一个动作。
 ACTION_KEYS: dict[str, str] = {
     "accel": "UP",
+    "nitro": "W",
     "brake": "DOWN",
     "left": "LEFT",
     "right": "RIGHT",

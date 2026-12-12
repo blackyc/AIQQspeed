@@ -181,7 +181,8 @@ class KeyboardController:
 # 中等完整性进程在前台窗口属于高完整性时会读不到 GetAsyncKeyState，
 # 所以这个函数必须在提权桥里调用。
 ACTIONS: dict[str, tuple[int, ...]] = {
-    "accel": (0x57, 0x26),   # W / UP
+    "accel": (0x26,),        # 只认 ↑；W 是小喷，单独记
+    "nitro": (0x57,),        # W 小喷（与 ↑ 同时按，不松油门）
     "brake": (0x53, 0x28),   # S / DOWN
     "left": (0x41, 0x25),    # A / LEFT
     "right": (0x44, 0x27),   # D / RIGHT
