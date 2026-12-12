@@ -204,3 +204,9 @@ class Context:
                     break
         k32.CloseHandle(snap)
         return target
+
+    def key_states(self) -> dict[str, int]:
+        """当前物理按键动作状态（在提权进程里读，避免 UIPI 屏蔽）。"""
+        from ..controller.keyboard import poll_actions
+
+        return poll_actions()

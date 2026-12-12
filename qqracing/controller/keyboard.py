@@ -174,3 +174,24 @@ class KeyboardController:
         self.press(key)
         time.sleep(hold)
         self.release(key)
+
+
+# ---------- 物理键状态轮询（供录制人工演示用） ----------
+# 中等完整性进程在前台窗口属于高完整性时会读不到 GetAsyncKeyState，
+# 所以这个函数必须在提权桥里调用。
+ACTIONS: dict[str, tuple[int, ...]] = {
+    "accel": (0x57, 0x26),   # W / UP
+    "brake": (0x53, 0x28),   # S / DOWN
+    "left": (0x41, 0x25),    # A / LEFT
+    "right": (0x44, 0x27),   # D / RIGHT
+    "drift": (0x10, 0x51),   # SHIFT / Q
+    "item": (0x11, 0x45),    # CTRL / E
+}
+
+
+def poll_actions() -> dict[str, int]:
+    """读当前真实按键状态（0/1）。需在提权上下文调用才可靠。"""
+    return {
+        name: int(any(user32.GetAsyncKeyState(vk) & 0x8000 for vk in vks))
+        for name, vks in ACTIONS.items()
+    }

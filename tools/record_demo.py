@@ -48,6 +48,45 @@ def snapshot() -> dict[str, int]:
     return {name: int(pressed(vks)) for name, vks in ACTIONS.items()}
 
 
+class KeySource:
+    """优先用提权桥读按键（UIPI 会屏蔽中等完整性进程的 GetAsyncKeyState）。"""
+
+    def __init__(self, use_bridge: bool = True) -> None:
+        self.bridge = None
+        self.mode = "local"
+        if use_bridge:
+            try:
+                from qqracing.bridge.client import Bridge
+
+                self.bridge = Bridge()
+                self.bridge.connect()
+                st = self.bridge.key_states()
+                self.mode = "bridge"
+                print(f"按键源: 提权桥（sample={st}）")
+            except Exception as e:  # noqa: BLE001
+                print(f"[警告] 连不上提权桥（{type(e).__name__}），改用本地轮询。")
+                print("       游戏是管理员进程时，本地轮询读到全 0 —— 演示数据就废了。")
+                print("       请以管理员运行 start_bridge_admin.bat 后重试。")
+        else:
+            print("按键源: 本地轮询")
+
+    def read(self) -> dict[str, int]:
+        if self.bridge is not None:
+            try:
+                return self.bridge.key_states()
+            except Exception:  # noqa: BLE001
+                self.bridge = None
+                print("[警告] 桥断开，降级为本地轮询")
+        return snapshot()
+
+    def close(self) -> None:
+        if self.bridge is not None:
+            try:
+                self.bridge.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+
 def wait_obs(timeout: float = 90.0):
     """等 OBS WebSocket 就绪（刚启动时会返回 207）。"""
     from qqracing.vision.obs import ObsLink
@@ -71,6 +110,7 @@ def main() -> None:
     ap.add_argument("--size", default="640x360", help="落盘尺寸 WxH")
     ap.add_argument("--run-id", default=None)
     ap.add_argument("--preview", action="store_true", help="显示实时窗口(会抢焦点，勿用)")
+    ap.add_argument("--no-bridge", action="store_true", help="不用提权桥，本地轮询按键")
     a = ap.parse_args()
 
     w, h = (int(x) for x in a.size.lower().split("x"))
@@ -83,6 +123,7 @@ def main() -> None:
     meta = {"run_id": run_id, "hz": a.hz, "size": [w, h], "actions": list(ACTIONS)}
     (out / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
 
+    keysrc = KeySource(use_bridge=not a.no_bridge)
     print(f"录制到 {out}")
     print(f"{a.secs:.0f}s @ {a.hz:.0f}Hz, {w}x{h} —— 现在去开车，Ctrl+C 提前结束\n")
 
@@ -95,7 +136,7 @@ def main() -> None:
         try:
             while time.monotonic() - t0 < a.secs:
                 el = time.monotonic() - t0
-                keys = snapshot()
+                keys = keysrc.read()
                 img = g.grab().image
                 if el >= nxt:
                     small = cv2.resize(img, (w, h), interpolation=cv2.INTER_AREA)
@@ -117,6 +158,7 @@ def main() -> None:
             if a.preview:
                 cv2.destroyAllWindows()
 
+    keysrc.close()
     dur = time.monotonic() - t0
     ratio = {k: round(v / max(n, 1), 2) for k, v in counts.items()}
     print(f"\n录制 {dur:.1f}s，{n} 帧 -> {out}")

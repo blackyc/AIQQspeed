@@ -93,6 +93,10 @@ class Bridge:
     def tap(self, key: str, hold: float = 0.05) -> None:
         self.call(cmd="tap", key=key, hold=hold)
 
+    def key_states(self) -> dict[str, int]:
+        """当前真实按键状态，由提权进程读取（绕开 UIPI）。"""
+        return self.call(cmd="keys_state")[0]["keys"]
+
     def release(self) -> None:
         self.call(cmd="release")
 

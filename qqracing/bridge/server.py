@@ -167,6 +167,9 @@ class Bridge:
         user32.SetCursorPos(pos.x, pos.y)
         return {"ok": True}
 
+    def cmd_keys_state(self, req):
+        return {"ok": True, "keys": self.ctx.key_states()}
+
     def dispatch(self, req):
         name = req.get("cmd", "")
         fn = getattr(self, f"cmd_{name}", None)

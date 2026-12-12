@@ -30,10 +30,18 @@ class Phase:
                 f"mv={self.motion:.1f})")
 
 
+def _fit(img: np.ndarray) -> np.ndarray:
+    """模板按 1280x800 裁的：输入尺寸不符就先缩放，避免误判成 other。"""
+    if img.shape[0] == 800 and img.shape[1] == 1280:
+        return img
+    return cv2.resize(img, (1280, 800), interpolation=cv2.INTER_AREA)
+
+
 def room_score(img: np.ndarray) -> float:
     """「开始游戏」按钮的模板匹配分数。"""
     if TPL is None:
         return 0.0
+    img = _fit(img)
     h, w = TPL.shape[:2]
     roi = img[: h + 12, : w + 12]
     if roi.shape[0] < h or roi.shape[1] < w or roi[:h, :w].shape != TPL.shape:
@@ -49,8 +57,7 @@ def race_score(img: np.ndarray) -> float:
     """
     if TPL_RACE is None:
         return 0.0
-    if img.shape[0] < 760 or img.shape[1] < 1198:
-        return 0.0
+    img = _fit(img)
     roi = img[700:790, 1080:1280]
     off_x, off_y = 700, 790  # 占位，避免误用
     del off_x, off_y
