@@ -1,19 +1,13 @@
-"""重放人工演示的按键（v2 计划阶段 0.2）。
+"""重放按键序列（v2 阶段 0.2）——两种数据源：
 
-用途：判断「链路/时序」还是「模型」的问题——同一段演示按键，人按能过第一个弯，
-程序重放若撞墙，说明问题在注入时序/采样粒度，不在网络。
+1) 老演示 demo.jsonl（20Hz 轮询，缺 nitro）
+     python -m tools.replay_demo --demo demo5_021640 --auto-start --until 15
 
-用法：
-    # 干跑：只打印时间轴与前 20 秒的按键，不注入（离线可测）
-    python -m tools.replay_demo --demo demo5_021640 --dry
+2) 内置录像提取的 60fps 键位（推荐，含 W/Shift 的真实时序）
+     python -m tools.replay_demo --keys-json data/demos/kb_xxx/keys.jsonl --auto-start --until 15
 
-    # 真跑：先点开始，进入比赛后按演示时间轴注入
-    python -m tools.replay_demo --demo demo5_021640 --auto-start --until 22
-
-    # 慢放 0.5 倍观察
-    python -m tools.replay_demo --demo demo5_021640 --auto-start --scale 0.5
-
-安全：Ctrl+C / F12 / 失焦都会释放全部按键；结束必然 release_all。
+只看一件事：计时开始后能不能顺利通过第一个弯。
+安全：Ctrl+C / F12 / 失焦都会释放全部按键，结束必然 release_all。
 """
 from __future__ import annotations
 
@@ -25,12 +19,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DEMOS = ROOT / "data" / "demos"
+LOGS = ROOT / "data" / "logs"
 
 
 def load_rows(demo: Path) -> list[dict]:
-    p = demo / "demo.jsonl"
     rows = []
-    for line in p.read_text(encoding="utf-8").splitlines():
+    for line in (demo / "demo.jsonl").read_text(encoding="utf-8").splitlines():
         line = line.strip()
         if line:
             try:
@@ -42,27 +36,18 @@ def load_rows(demo: Path) -> list[dict]:
 
 
 def find_anchor(rows: list[dict], mode: str = "go", rs_thr: float = 0.9, lead: float = 0.05) -> float:
-    """时间轴原点（= 可以开始注入的时刻）。
-
-    go    : 第一次按下油门 —— 实测这就是 GO（比赛画面出现后还有约 2.9s 倒计时）
-    rs    : 第一条 rs>=阈值（比赛画面出现，含倒计时，通常要再等 ~2.9s）
-    first : 第一条记录
-    """
+    """时间轴原点。go = 比赛画面出现后第一次踩油门（=GO）。"""
     if not rows:
         return 0.0
     if mode == "first":
         return float(rows[0].get("t", 0.0))
-    if mode == "rs":
-        for r in rows:
-            if "rs" in r and float(r.get("rs") or 0.0) >= rs_thr:
-                return max(0.0, float(r["t"]) - lead)
-        return float(rows[0].get("t", 0.0))
-    # 先找比赛画面出现（rs 高），再在其后找第一次踩油门 —— 加载阶段也可能按着油门
     t_rs = None
     for r in rows:
         if "rs" in r and float(r.get("rs") or 0.0) >= rs_thr:
             t_rs = float(r["t"])
             break
+    if mode == "rs":
+        return max(0.0, (t_rs if t_rs is not None else float(rows[0]["t"])) - lead)
     for r in rows:
         t = float(r.get("t", 0.0))
         if t_rs is not None and t < t_rs:
@@ -72,59 +57,35 @@ def find_anchor(rows: list[dict], mode: str = "go", rs_thr: float = 0.9, lead: f
     return t_rs if t_rs is not None else float(rows[0].get("t", 0.0))
 
 
-def dry_report(steps, end: float) -> str:
+def dry_report(steps, end: float, limit: float = 20.0) -> str:
     from qqracing.replay import key_duty
 
-    lines = [f"步骤数 {len(steps)}，覆盖 {steps[-1].t:.2f}s" if steps else "无步骤"]
+    lines = [f"步骤 {len(steps)} 个，覆盖 {end:.2f}s"]
     for s in steps:
-        if s.t > end:
+        if s.t > limit:
             break
         lines.append(f"  {s}")
-    lines.append(f"\n[0,{end:.0f}s] 按键占空比: {key_duty(steps, min(end, steps[-1].t if steps else end))}")
+    lines.append("")
+    lines.append(f"[0,{min(limit, end):.0f}s] 占空比: {key_duty(steps, min(limit, end))}")
     return "\n".join(lines)
 
 
-def main() -> None:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--demo", default="demo5_021640")
-    ap.add_argument("--start", type=float, default=0.0, help="从锚点后的第几秒开始（默认 0=比赛起点）")
-    ap.add_argument("--anchor", choices=["go", "rs", "first"], default="go",
-                    help="时间轴原点：go=首次踩油门（=GO，默认），rs=比赛画面出现，first=第一条记录")
-    ap.add_argument("--rs-thr", type=float, default=0.9)
-    ap.add_argument("--until", type=float, default=None, help="到第几秒结束")
-    ap.add_argument("--scale", type=float, default=1.0, help="时间缩放，<1 慢放")
-    ap.add_argument("--hz", type=float, default=60.0, help="调度轮询频率")
-    ap.add_argument("--dry", action="store_true", help="只打印计划，不注入")
-    ap.add_argument("--auto-start", action="store_true", help="先在房间点开始游戏")
-    ap.add_argument("--wait-race", type=float, default=40.0)
-    ap.add_argument("--no-nitro", action="store_true", help="忽略 nitro（老演示没有该字段，默认已无）")
-    ap.add_argument("--log", default=None)
-    a = ap.parse_args()
+def wait_race(b, timeout: float):
+    from qqracing.vision.ui import detect
 
-    from qqracing.replay import build_steps, span
+    t_end = time.monotonic() + timeout
+    prev = None
+    while time.monotonic() < t_end:
+        img, _ = b.grab(scale=0.5)
+        ph = detect(img, prev)
+        prev = img
+        if ph.name == "race":
+            return time.monotonic(), ph
+        time.sleep(0.12)
+    return None, None
 
-    demo = Path(a.demo) if Path(a.demo).is_absolute() else DEMOS / a.demo
-    if not (demo / "demo.jsonl").exists():
-        raise SystemExit(f"找不到 {demo}/demo.jsonl")
-    rows = load_rows(demo)
-    include = None
-    if a.no_nitro:
-        include = ("accel", "brake", "left", "right", "drift", "item")
-    t_first = float(rows[0].get("t", 0.0))
-    anchor = find_anchor(rows, a.anchor, a.rs_thr)
-    rel_start = (anchor - t_first) + a.start
-    steps = build_steps(rows, start=rel_start, until=(None if a.until is None else rel_start + a.until),
-                        scale=a.scale, include=include)
-    if not steps:
-        raise SystemExit("演示里没有可重放的步骤（时间窗为空？）")
-    end = span(steps)
-    print(f"{demo.name}: {len(rows)} 条记录 -> {len(steps)} 步，时长 {end:.2f}s，scale={a.scale}")
-    print(f"锚点 t={anchor:.2f}s（{a.anchor}），首个动作 t={steps[0].t if steps else -1:.2f}s")
 
-    if a.dry:
-        print(dry_report(steps, end))
-        return
-
+def run_steps(steps, end: float, a) -> None:
     from qqracing.bridge.client import Bridge
     from qqracing.game import window
     from qqracing.vision.capture import enable_dpi_awareness
@@ -146,36 +107,48 @@ def main() -> None:
         from qqracing.race import BTN_START
 
         b.click(*BTN_START)
-        print("已点开始，等待进入比赛画面 ...")
+        print("已点开始，等待比赛画面 ...")
 
-    # 等比赛画面：用演示自带的 rs 只在有 rs 的录制里可靠，这里直接用视觉判别
-    from qqracing.vision.obs import ObsGrabber
-    from qqracing.vision.ui import detect
+    t_race, ph = wait_race(b, a.wait_race)
+    if t_race:
+        print(f"进入比赛: {ph}")
+    else:
+        print("[警告] 未见比赛画面，仍按当前时刻开始")
 
-    grab = ObsGrabber(backend="vcam", size=(1280, 800))
-    t_wait = time.monotonic() + a.wait_race
-    t_race = None
-    prev = None
-    try:
-        while time.monotonic() < t_wait:
-            img = grab.grab().image
-            ph = detect(img, prev)
-            prev = img
-            if ph.name == "race":
-                t_race = time.monotonic()
-                print(f"进入比赛（等待 {a.wait_race - (t_wait - t_race):.1f}s）")
-                break
-            time.sleep(0.1)
-        if t_race is None:
-            print("[警告] 超时未见比赛画面，仍按当前时刻开始")
-    finally:
-        grab.close()
+    # 等 GO：以速度表读数 >5 为准（倒计时阶段为 0）。避免整套动作提前 3 秒。
+    if a.wait_go > 0:
+        from qqracing.vision.speed_ocr import load_templates, read_speed
 
-    logf = open(a.log or (ROOT / "data" / "logs" / f"replay_{demo.name}_{time.strftime('%H%M%S')}.jsonl"), "w", encoding="utf-8")
+        try:
+            tpl = load_templates()
+        except FileNotFoundError:
+            tpl = None
+        if tpl:
+            # 倒计时阶段必须一直按住油门，否则车永远不动 -> 检测不到起步
+            b.keys(["UP"])
+            t_go_end = time.monotonic() + a.wait_go
+            while time.monotonic() < t_go_end:
+                img, _ = b.grab(scale=1.0)
+                v = read_speed(img, tpl).value or 0
+                if v > 5:
+                    print(f"GO 检测：速度 {v} km/h")
+                    break
+                time.sleep(0.05)
+            else:
+                print("[警告] 未检测到起步，按当前时刻开始")
+
+    LOGS.mkdir(parents=True, exist_ok=True)
+    log_path = a.log or LOGS / f"replay_{time.strftime('%H%M%S')}.jsonl"
+    logf = open(log_path, "w", encoding="utf-8")
     t0 = time.monotonic()
     period = 1.0 / max(1.0, a.hz)
     idx = 0
-    applied: list[tuple[float, float, tuple[str, ...]]] = []
+    cap_dir = None
+    if getattr(a, "capture_dir", None):
+        cap_dir = ROOT / a.capture_dir
+        cap_dir.mkdir(parents=True, exist_ok=True)
+    next_cap = 0.0
+    applied: list[tuple[float, float]] = []
     last_send = 0.0
     hold: tuple[str, ...] = ()
     try:
@@ -190,13 +163,23 @@ def main() -> None:
             s = steps[idx]
             if s.keys != hold or now - last_send >= 0.5:
                 b.keys(list(s.keys))
-                applied.append((now - t0, s.t, s.keys))
+                applied.append((now - t0, s.t))
                 hold = s.keys
                 last_send = now
                 logf.write(json.dumps({"t": round(now - t0, 4), "plan_t": round(s.t, 4),
-                                       "keys": list(s.keys), "late_ms": round((now - t0 - s.t) * 1000, 2)}) + "\n")
+                                       "keys": list(s.keys),
+                                       "late_ms": round((now - t0 - s.t) * 1000, 2)}) + "\n")
             idx += 1
-        # 收尾：保持最后状态到 end，然后释放
+            if cap_dir is not None and now - t0 >= next_cap:
+                img, _ = b.grab(scale=1.0)
+                from qqracing.vision.speed_ocr import read_speed
+
+                v = read_speed(img).value
+                import cv2
+
+                cv2.imwrite(str(cap_dir / f"{int((now - t0) * 1000):06d}_{v if v is not None else 'x'}.jpg"), img,
+                            [cv2.IMWRITE_JPEG_QUALITY, 80])
+                next_cap += 0.25
         left = t0 + end - time.monotonic()
         if left > 0:
             time.sleep(min(left, 5.0))
@@ -204,14 +187,66 @@ def main() -> None:
         print("\n[中断]")
     finally:
         b.release()
+        b.shot(str(ROOT / "data" / "tmp" / "replay_end.png"))
         b.close()
         logf.close()
 
-    lates = [(t - p) * 1000 for t, p, _ in applied]
+    lates = [(t - p) * 1000 for t, p in applied]
     if lates:
-        print(f"注入 {len(applied)} 次 | 延迟 中位 {statistics.median(lates):.1f}ms "
-              f"p95 {sorted(lates)[int(0.95 * (len(lates) - 1))]:.1f}ms max {max(lates):.1f}ms")
-    print(f"日志: {a.log or 'data/logs/replay_*.jsonl'}")
+        print(f"注入 {len(applied)} 次 | 延迟 中位 {statistics.median(lates):.1f}ms max {max(lates):.1f}ms")
+    print(f"日志 {log_path}")
+
+
+def build_from_args(a):
+    from qqracing.replay import build_steps, build_steps_from_keys, span
+
+    if a.keys_json:
+        krows = [json.loads(l) for l in Path(a.keys_json).read_text(encoding="utf-8").splitlines() if l.strip()]
+        steps = build_steps_from_keys(krows, scale=a.scale, until=a.until)
+        return steps, span(steps), Path(a.keys_json).name, "锚点=首次油门"
+
+    demo = Path(a.demo) if Path(a.demo).is_absolute() else DEMOS / a.demo
+    if not (demo / "demo.jsonl").exists():
+        raise SystemExit(f"找不到 {demo}/demo.jsonl")
+    rows = load_rows(demo)
+    include = ("accel", "brake", "left", "right", "drift", "item") if a.no_nitro else None
+    t_first = float(rows[0].get("t", 0.0))
+    anchor = find_anchor(rows, a.anchor, a.rs_thr)
+    rel_start = (anchor - t_first) + a.start
+    steps = build_steps(rows, start=rel_start,
+                        until=(None if a.until is None else rel_start + a.until),
+                        scale=a.scale, include=include)
+    return steps, span(steps), demo.name, f"锚点 {anchor:.2f}s({a.anchor})"
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--demo", default="demo5_021640")
+    ap.add_argument("--keys-json", default=None, help="60fps 键位文件（优先）")
+    ap.add_argument("--start", type=float, default=0.0)
+    ap.add_argument("--anchor", choices=["go", "rs", "first"], default="go")
+    ap.add_argument("--rs-thr", type=float, default=0.9)
+    ap.add_argument("--until", type=float, default=None)
+    ap.add_argument("--scale", type=float, default=1.0)
+    ap.add_argument("--hz", type=float, default=60.0)
+    ap.add_argument("--dry", action="store_true")
+    ap.add_argument("--auto-start", action="store_true")
+    ap.add_argument("--wait-race", type=float, default=40.0)
+    ap.add_argument("--wait-go", type=float, default=8.0, help="等 GO（速度>5）的秒数上限，0=不等")
+    ap.add_argument("--no-nitro", action="store_true")
+    ap.add_argument("--log", default=None)
+    ap.add_argument("--capture-dir", default=None, help="每 0.25s 存一帧（诊断用）")
+    a = ap.parse_args()
+
+    steps, end, src, note = build_from_args(a)
+    if not steps:
+        raise SystemExit("没有可重放的步骤")
+    print(f"{src}: {len(steps)} 步，时长 {end:.2f}s，scale={a.scale}，{note}")
+
+    if a.dry:
+        print(dry_report(steps, end))
+        return
+    run_steps(steps, end, a)
 
 
 if __name__ == "__main__":

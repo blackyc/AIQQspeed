@@ -91,3 +91,30 @@ def key_duty(steps: list[Step], end: float) -> dict[str, float]:
         for k in s.keys:
             acc[k] = acc.get(k, 0.0) + dur
     return {k: round(v / end, 3) for k, v in acc.items()}
+
+
+def build_steps_from_keys(rows: list[dict], t_anchor: float | None = None, scale: float = 1.0,
+                          until: float | None = None) -> list[Step]:
+    """从 60fps 键位记录（内置录像提取）构造时间轴。
+
+    rows: [{"t": 秒, "keys": ["UP","W",...]}, ...]
+    t_anchor: 时间原点；默认取第一次出现油门(UP)的时刻（=GO）
+    """
+    if not rows:
+        return []
+    rows = sorted(rows, key=lambda r: float(r["t"]))
+    if t_anchor is None:
+        t_anchor = next((float(r["t"]) for r in rows if "UP" in r.get("keys", [])), float(rows[0]["t"]))
+    steps: list[Step] = []
+    last: tuple[str, ...] | None = None
+    for r in rows:
+        rel = (float(r["t"]) - t_anchor) * scale
+        if rel < 0:
+            continue
+        if until is not None and rel > until:
+            break
+        keys = tuple(sorted(str(k).upper() for k in r.get("keys", [])))
+        if keys != last:
+            steps.append(Step(t=max(0.0, rel), keys=keys))
+            last = keys
+    return steps
