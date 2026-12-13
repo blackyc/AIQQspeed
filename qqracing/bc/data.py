@@ -24,8 +24,9 @@ DEMOS = Path(__file__).resolve().parents[2] / "data" / "demos"
 @dataclass
 class Sample:
     frames: list[Path]
-    actions: np.ndarray          # (6,) float32
+    actions: np.ndarray          # (7,) float32
     src: str
+    feat: np.ndarray | None = None   # 本体感觉：过去3帧动作(21)+速度(1)
 
 
 # 多尺度时序偏移（单位：帧）
@@ -138,6 +139,20 @@ class DemoDataset(Dataset):
                         self.mask_caches[d.name] = mk
             except Exception:  # noqa: BLE001
                 cache = None
+            # 速度标量：相邻帧灰度差（20Hz 下的画面变化率），当作"我有多快"的代理
+            speed = None
+            sp_file = CACHE / f"{d.name}_speed_{size[0]}x{size[1]}.npy"
+            if cache is not None and len(cache) > 1:
+                try:
+                    if sp_file.exists():
+                        speed = np.load(sp_file)
+                    else:
+                        g = np.asarray(cache[..., 0], dtype=np.int16)
+                        d1 = np.abs(np.diff(g, axis=0)).mean(axis=(1, 2))
+                        speed = (np.concatenate([[d1[0]], d1]).astype(np.float32) / 20.0)
+                        np.save(sp_file, speed)
+                except Exception:  # noqa: BLE001
+                    speed = None
             need = window - 1
             if self.offsets:
                 need = max(abs(o) for o in self.offsets)
@@ -145,9 +160,16 @@ class DemoDataset(Dataset):
                 if skip_start and rows[i].get("t", 0.0) - t_race0 < skip_start:
                     continue
                 act = np.array([rows[i].get(a, 0) for a in ACTIONS], dtype=np.float32)
+                # 本体感觉特征：过去 3 帧动作（21 维）+ 速度标量（1 维）
+                hist = []
+                for k in (3, 2, 1):
+                    j = max(0, i - k)
+                    hist.extend(rows[j].get(a, 0) for a in ACTIONS)
+                spd = float(np.sign(speed[i])) * min(1.0, speed[i]) if speed is not None else 0.0
+                feat = np.array(hist + [spd], dtype=np.float32)
                 idxs = [i + o if self.offsets else i - (window - 1 - k)
                         for k, o in enumerate(self.offsets or range(window))]
-                self.samples.append(Sample([(d.name, j) for j in idxs], act, d.name))
+                self.samples.append(Sample([(d.name, j) for j in idxs], act, d.name, feat))
 
     def __len__(self) -> int:
         return len(self.samples)
@@ -180,7 +202,8 @@ class DemoDataset(Dataset):
             x = np.concatenate(frames, axis=2)
         # 只拼通道，其余（HWC->CHW、归一化）全部留给 GPU，CPU 零多余拷贝
         x = torch.from_numpy(x)
-        return x, torch.from_numpy(s.actions)
+        f = s.feat if s.feat is not None else np.zeros(1 + 3 * len(ACTIONS), np.float32)
+        return x, torch.from_numpy(s.actions), torch.from_numpy(np.asarray(f, np.float32))
 
     def summary(self) -> dict:
         if not self.samples:

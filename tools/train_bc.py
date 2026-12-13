@@ -25,9 +25,9 @@ OUT = ROOT / "data" / "models"
 
 
 class BCNet(nn.Module):
-    """轻量 CNN：输入 3*N 通道（N=窗口帧数），输出 6 个动作 logit。"""
+    """轻量 CNN + 本体感觉支路（历史动作 + 速度）。"""
 
-    def __init__(self, in_ch: int = 9, n_out: int = 6, width: int = 32) -> None:
+    def __init__(self, in_ch: int = 9, n_out: int = 6, width: int = 32, n_feat: int = 0) -> None:
         super().__init__()
         def block(i, o, s=2):
             return nn.Sequential(
@@ -38,12 +38,19 @@ class BCNet(nn.Module):
             block(width * 4, width * 4),
             nn.AdaptiveAvgPool2d((2, 3)),
         )
+        self.n_feat = n_feat
         self.head = nn.Sequential(
-            nn.Flatten(), nn.Dropout(0.2), nn.Linear(width * 4 * 6, n_out),
+            nn.Flatten(), nn.Dropout(0.2),
+            nn.Linear(width * 4 * 6 + n_feat, n_out),
         )
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.head(self.features(x))
+    def forward(self, x: torch.Tensor, f: torch.Tensor | None = None) -> torch.Tensor:
+        z = self.features(x).flatten(1)
+        if self.n_feat:
+            if f is None:
+                f = torch.zeros((z.shape[0], self.n_feat), device=z.device)
+            z = torch.cat([z, f.float()], dim=1)
+        return self.head(z)
 
 
 def split_by_time(ds: DemoDataset, val: float) -> tuple[Subset, Subset]:
@@ -92,7 +99,9 @@ def main() -> None:
     n_in = per * (len(offsets) if offsets else a.window)
     print(f"输入通道 {n_in}（{'多尺度 '+str(len(offsets))+' 帧' if offsets else str(a.window)+' 帧连续'}"
           f"{' + 掩码' if a.mask else ''}）")
-    net = BCNet(in_ch=n_in, n_out=len(ACTIONS), width=a.width).to(dev)
+    n_feat = 1 + 3 * len(ACTIONS)
+    print(f"本体感觉特征 {n_feat} 维（过去3帧动作 + 速度）")
+    net = BCNet(in_ch=n_in, n_out=len(ACTIONS), width=a.width, n_feat=n_feat).to(dev)
     opt = torch.optim.AdamW(net.parameters(), lr=a.lr, weight_decay=1e-4)
 
     # 类别极不平衡（drift/brake 常为 0），用 pos_weight 压住"全 0 预测"
@@ -116,14 +125,15 @@ def main() -> None:
         t_ep = time.time()
         net.train()
         tl = 0.0
-        for x, y in dl_tr:
+        for x, y, ft in dl_tr:
             x = x.to(dev, non_blocking=True).permute(0, 3, 1, 2).contiguous().float().div_(255.0)
             if aug:
                 x = (x * torch.empty(1, 1, 1, 1, device=dev).uniform_(0.85, 1.15)).clamp_(0, 1)
             y = y.to(dev, non_blocking=True)
+            ft = ft.to(dev, dtype=torch.float32)
             opt.zero_grad(set_to_none=True)
             with torch.autocast("cuda", enabled=(a.amp and dev == "cuda"), dtype=torch.float16):
-                loss = lossf(net(x), y)
+                loss = lossf(net(x, ft), y)
             scaler.scale(loss).backward()
             scaler.step(opt)
             scaler.update()
@@ -133,12 +143,12 @@ def main() -> None:
         net.eval()
         vl, correct, total = 0.0, np.zeros(len(ACTIONS)), 0
         with torch.no_grad():
-            for x, y in dl_va:
+            for x, y, ft in dl_va:
                 x = x.to(dev, non_blocking=True).permute(0, 3, 1, 2).contiguous().float().div_(255.0)
             if aug:
                 x = (x * torch.empty(1, 1, 1, 1, device=dev).uniform_(0.85, 1.15)).clamp_(0, 1)
                 y = y.to(dev, non_blocking=True)
-                logit = net(x)
+                logit = net(x, ft.to(dev, dtype=torch.float32))
                 vl += lossf(logit, y).item() * len(x)
                 pred = (torch.sigmoid(logit) > 0.5).float()
                 correct += (pred == y).sum(0).cpu().numpy()
@@ -148,7 +158,7 @@ def main() -> None:
         if vl < best:
             best = vl
             torch.save({"model": net.state_dict(), "args": {**{k: v for k, v in vars(a).items() if k != "size_list"},
-                          "size": [w, h], "offsets": offsets, "in_ch": n_in},
+                          "size": [w, h], "offsets": offsets, "in_ch": n_in, "n_feat": n_feat},
                         "duty": summ["duty"], "actions": ACTIONS}, ckpt)
         if ep % 5 == 0 or ep == 1:
             print(f"  (ep{ep} 耗时 {time.time() - t_ep:.1f}s)")
