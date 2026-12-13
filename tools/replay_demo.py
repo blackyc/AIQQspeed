@@ -131,7 +131,7 @@ def run_steps(steps, end: float, a) -> None:
                 img, _ = b.grab(scale=1.0)
                 v = read_speed(img, tpl).value or 0
                 if v > 5:
-                    print(f"GO 检测：速度 {v} km/h")
+                    print(f"GO 检测：速度 {v} km/h（提前 {a.go_lead}s 计时）")
                     break
                 time.sleep(0.05)
             else:
@@ -140,7 +140,7 @@ def run_steps(steps, end: float, a) -> None:
     LOGS.mkdir(parents=True, exist_ok=True)
     log_path = a.log or LOGS / f"replay_{time.strftime('%H%M%S')}.jsonl"
     logf = open(log_path, "w", encoding="utf-8")
-    t0 = time.monotonic()
+    t0 = time.monotonic() - getattr(a, "go_lead", 0.0)
     period = 1.0 / max(1.0, a.hz)
     idx = 0
     cap_dir = None
@@ -233,6 +233,8 @@ def main() -> None:
     ap.add_argument("--auto-start", action="store_true")
     ap.add_argument("--wait-race", type=float, default=40.0)
     ap.add_argument("--wait-go", type=float, default=8.0, help="等 GO（速度>5）的秒数上限，0=不等")
+    ap.add_argument("--go-lead", type=float, default=0.35,
+                    help="GO 提前量(秒)：速度>5 比真正起步晚约 0.4s，用它把时间轴前移")
     ap.add_argument("--no-nitro", action="store_true")
     ap.add_argument("--log", default=None)
     ap.add_argument("--capture-dir", default=None, help="每 0.25s 存一帧（诊断用）")
