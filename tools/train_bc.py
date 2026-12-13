@@ -67,6 +67,8 @@ def main() -> None:
     ap.add_argument("--multiscale", action="store_true", default=True,
                     help="多尺度时序窗口(0/50/..800ms)，大幅提升前瞻")
     ap.add_argument("--no-multiscale", dest="multiscale", action="store_false")
+    ap.add_argument("--mask", action="store_true", default=True, help="把路面掩码当第4通道")
+    ap.add_argument("--no-mask", dest="mask", action="store_false")
     ap.add_argument("--skip-start", type=float, default=0.0,
                     help="跳过每条演示开头 N 秒（起步点飘这类失败示范不要学）")
     a = ap.parse_args()
@@ -76,7 +78,8 @@ def main() -> None:
     from qqracing.bc.data import MULTI_OFFSETS
 
     offsets = MULTI_OFFSETS if a.multiscale else None
-    ds = DemoDataset(window=a.window, size=(w, h), skip_start=a.skip_start, offsets=offsets)
+    ds = DemoDataset(window=a.window, size=(w, h), skip_start=a.skip_start, offsets=offsets,
+                     use_mask=a.mask)
     summ = ds.summary()
     print("数据集:", json.dumps(summ, ensure_ascii=False))
     if len(ds) < 50:
@@ -85,8 +88,10 @@ def main() -> None:
     print(f"train {len(tr)} | val {len(va)}")
 
     dev = "cuda" if torch.cuda.is_available() else "cpu"
-    n_in = 3 * (len(offsets) if offsets else a.window)
-    print(f"输入通道 {n_in}（{'多尺度 '+str(len(offsets))+' 帧' if offsets else str(a.window)+' 帧连续'}）")
+    per = 4 if a.mask else 3
+    n_in = per * (len(offsets) if offsets else a.window)
+    print(f"输入通道 {n_in}（{'多尺度 '+str(len(offsets))+' 帧' if offsets else str(a.window)+' 帧连续'}"
+          f"{' + 掩码' if a.mask else ''}）")
     net = BCNet(in_ch=n_in, n_out=len(ACTIONS), width=a.width).to(dev)
     opt = torch.optim.AdamW(net.parameters(), lr=a.lr, weight_decay=1e-4)
 
@@ -95,8 +100,8 @@ def main() -> None:
     pos_weight = ((1 - duty) / duty).clamp(0.2, 20.0)
     lossf = nn.BCEWithLogitsLoss(pos_weight=pos_weight)
 
-    nw = min(4, max(2, (os.cpu_count() or 4) // 3))
-    kw = dict(num_workers=nw, pin_memory=(dev == "cuda"), persistent_workers=nw > 0,
+    nw = int(os.environ.get("BC_WORKERS", "0"))   # 掩码通道时 worker 会卡，默认单进程
+    kw = dict(num_workers=nw, pin_memory=False, persistent_workers=nw > 0,
               prefetch_factor=4 if nw > 0 else None)
     dl_tr = DataLoader(tr, batch_size=a.bs, shuffle=True, drop_last=True, **kw)
     dl_va = DataLoader(va, batch_size=a.bs, shuffle=False, **kw)

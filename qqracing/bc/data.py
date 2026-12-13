@@ -44,7 +44,7 @@ def load_demo(demo: Path, only_race: bool = True) -> list[dict]:
     log = demo / "demo.jsonl"
     if not log.exists():
         return []
-    rows = []
+    all_rows = []
     for line in log.read_text(encoding="utf-8").splitlines():
         if not line.strip():
             continue
@@ -52,13 +52,30 @@ def load_demo(demo: Path, only_race: bool = True) -> list[dict]:
         p = demo / "frames" / r["f"]
         if not p.exists():
             continue
-        if only_race:
-            img = cv2.imread(str(p))
-            if img is None or detect(img).name != "race":
-                continue
         r["path"] = p
-        rows.append(r)
-    return rows
+        all_rows.append(r)
+    if not only_race:
+        return all_rows
+
+    # 比赛帧索引缓存：避免每次（以及每个 DataLoader worker）都跑一遍 detect
+    idx_file = demo / "race_index.json"
+    if idx_file.exists():
+        try:
+            idx = set(json.loads(idx_file.read_text(encoding="utf-8")))
+            return [r for i, r in enumerate(all_rows) if i in idx]
+        except Exception:  # noqa: BLE001
+            pass
+    keep = []
+    for i, r in enumerate(all_rows):
+        img = cv2.imread(str(r["path"]))
+        if img is None or detect(img).name != "race":
+            continue
+        keep.append(i)
+    try:
+        idx_file.write_text(json.dumps(keep), encoding="utf-8")
+    except Exception:  # noqa: BLE001
+        pass
+    return [all_rows[i] for i in keep]
 
 
 def build_cache(demo: Path, size: tuple[int, int], rows: list[dict]) -> Path:
@@ -88,12 +105,14 @@ class DemoDataset(Dataset):
     def __init__(self, window: int = 3, size: tuple[int, int] = (160, 90),
                  stride: int = 1, only_race: bool = True, demos: list[str] | None = None,
                  skip_start: float = 0.0, include_selfplay: bool = False,
-                 offsets: list[int] | None = None) -> None:
+                 offsets: list[int] | None = None, use_mask: bool = False) -> None:
         self.window = window
         self.offsets = offsets
+        self.use_mask = use_mask
         self.size = size
         self.samples: list[Sample] = []
         self.caches: dict = {}
+        self.mask_caches: dict = {}
         dirs = [d for d in sorted(DEMOS.glob("demo*")) if d.is_dir()]
         if not include_selfplay:
             # 自跑数据是模型的旧动作，混进来会把"只踩油门"这种坏习惯放大
@@ -112,6 +131,11 @@ class DemoDataset(Dataset):
             try:
                 cache = np.load(build_cache(d, size, rows), mmap_mode="r")
                 self.caches[d.name] = cache
+                mpath = CACHE / f"{d.name}_mask_{size[0]}x{size[1]}.npy"
+                if self.use_mask and mpath.exists():
+                    mk = np.load(mpath, mmap_mode="r")
+                    if len(mk) == len(rows):
+                        self.mask_caches[d.name] = mk
             except Exception:  # noqa: BLE001
                 cache = None
             need = window - 1
@@ -141,7 +165,16 @@ class DemoDataset(Dataset):
         cache = self.caches.get(name)
         if cache is not None:
             idxs = [j for (_, j) in s.frames]
-            x = np.concatenate([cache[j] for j in idxs], axis=2)
+            mk = self.mask_caches.get(name)
+            if mk is not None:
+                # 一次性预分配，避免 8 次中间拷贝：每帧 RGB(3)+掩码(1)
+                per = 4
+                x = np.empty((cache.shape[1], cache.shape[2], per * len(idxs)), np.uint8)
+                for k, j in enumerate(idxs):
+                    x[:, :, k * per:k * per + 3] = cache[j]
+                    x[:, :, k * per + 3] = mk[j] * 255
+            else:
+                x = np.concatenate([cache[j] for j in idxs], axis=2)
         else:
             frames = [self._read(Path(p)) if isinstance(p, Path) else None for p in s.frames]
             x = np.concatenate(frames, axis=2)

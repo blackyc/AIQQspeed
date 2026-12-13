@@ -60,6 +60,13 @@ def run_once(net, dev, ck, cap, bridge, out: Path, secs: float, save_hz: float,
     w, h = size
     win = ck["args"]["window"]
     offsets = ck["args"].get("offsets")
+    use_mask = ck["args"].get("in_ch", 0) == 4 * (len(offsets) if offsets else win)
+    seg = None
+    if use_mask:
+        from ultralytics import YOLO
+
+        seg = YOLO(str(ROOT / "runs" / "segment" / "labeling" / "runs" / "seg_v2" / "weights" / "best.pt"))
+        print("掩码通道已启用（seg_v2）")
     need = win if not offsets else max(abs(o) for o in offsets) + 1
     frames_dir = out / "frames"
     frames_dir.mkdir(parents=True, exist_ok=True)
@@ -139,7 +146,14 @@ def run_once(net, dev, ck, cap, bridge, out: Path, secs: float, save_hz: float,
 
         now_m = time.monotonic()
         if now_m - last_push >= 1.0 / 20.0:
-            win_buf.append(img)
+            small = cv2.resize(img, (w, h), interpolation=cv2.INTER_AREA)
+            msk = np.zeros((h, w), np.uint8)
+            if seg is not None:
+                r0 = seg.predict(img, imgsz=640, conf=0.25, verbose=False, device=0)[0]
+                if r0.masks is not None and len(r0.masks) > 0:
+                    mm = (r0.masks.data[0].cpu().numpy() > 0.5).astype(np.uint8)
+                    msk = cv2.resize(mm, (w, h), interpolation=cv2.INTER_NEAREST)
+            win_buf.append((small, msk))
             win_buf = win_buf[-push_cap:]
             last_push = now_m
         if len(win_buf) < need:
@@ -150,9 +164,13 @@ def run_once(net, dev, ck, cap, bridge, out: Path, secs: float, save_hz: float,
             pick = [win_buf[max(0, min(base, base + o))] for o in offsets]
         else:
             pick = win_buf[-win:]
-        x = np.concatenate(
-            [cv2.cvtColor(cv2.resize(f, (w, h), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2RGB)
-             for f in pick], axis=2)
+        if use_mask:
+            x = np.empty((h, w, 4 * len(pick)), np.uint8)
+            for k, (fr_img, fr_msk) in enumerate(pick):
+                x[:, :, k * 4:k * 4 + 3] = cv2.cvtColor(fr_img, cv2.COLOR_BGR2RGB)
+                x[:, :, k * 4 + 3] = fr_msk * 255
+        else:
+            x = np.concatenate([cv2.cvtColor(f, cv2.COLOR_BGR2RGB) for f in pick], axis=2)
         with torch.no_grad():
             xt = torch.from_numpy(x).permute(2, 0, 1).float().div(255).unsqueeze(0).to(dev)
             prob = torch.sigmoid(net(xt)).squeeze(0).cpu().numpy()
@@ -178,9 +196,9 @@ def run_once(net, dev, ck, cap, bridge, out: Path, secs: float, save_hz: float,
                 window.focus(window.find_window())
         el = time.time() - t0
         if el >= next_shot:
-            small = cv2.resize(img, (w, h), interpolation=cv2.INTER_AREA)
+            save_img = cv2.resize(img, (w, h), interpolation=cv2.INTER_AREA)
             name = f"{n:06d}_{el:07.2f}.jpg"
-            cv2.imwrite(str(frames_dir / name), small, [cv2.IMWRITE_JPEG_QUALITY, 88])
+            cv2.imwrite(str(frames_dir / name), save_img, [cv2.IMWRITE_JPEG_QUALITY, 88])
             log.write(json.dumps({"t": round(el, 3), "f": name,
                                   **{a: int(p >= 0.5) for a, p in zip(ACTIONS, prob)}}) + "\n")
             n += 1
