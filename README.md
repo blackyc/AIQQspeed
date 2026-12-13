@@ -70,16 +70,8 @@ start_bridge_admin.bat
 
 | 文档 | 内容 |
 |---|---|
-| `docs/现状与核心问题.md` | 工程现状、失败模式、想请教的问题 |
-| `docs/v2执行计划.md` | v2 阶段划分与验收标准 |
-| `docs/v2进展-20261213.md` | 夜间离线批次：采样率 bug、重放工具、视觉对齐预研 |
+| `docs/技术路线-v3.md` | **现行路线**：纯视觉（OBS+Python）→ YOLO 感知 → GPU 学习型驾驶模型，无内存读取 |
+| `docs/状态汇报-给规划用.md` | 事实与失败根因（含实测数字），供外部评审 |
 | `docs/demo_timing_analysis.md` | 演示数据时序/动作粒度分析（自动生成） |
 | `docs/matching_prestudy.md` | ORB vs 颜色直方图 对齐预研（自动生成） |
-
-## 离线可复现的两条命令
-
-```bash
-python -m tools.analyze_demo            # 重新生成时序报告
-python -m tools.replay_demo --demo demo5_021640 --dry   # 看重放时间轴，不注入
-python -m pytest tests -q               # 重放逻辑单测
-```
+| `docs/history/` | 已归档的旧方案（v2 计划、GPT 任务书与一阶段规划、环境搭建等） |
