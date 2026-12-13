@@ -124,16 +124,20 @@ def run_steps(steps, end: float, a) -> None:
         except FileNotFoundError:
             tpl = None
         if tpl:
-            # 倒计时阶段必须一直按住油门，否则车永远不动 -> 检测不到起步
+            # 倒计时阶段一直按住油门。GO 判据：先连续看到 3 帧速度=0（倒计时），
+            # 之后第一次出现 v>=go_speed 才算起步（避免加载画面误读）。
             b.keys(["UP"])
+            zeros = 0
             t_go_end = time.monotonic() + a.wait_go
             while time.monotonic() < t_go_end:
                 img, _ = b.grab(scale=1.0)
-                v = read_speed(img, tpl).value or 0
-                if v > 5:
-                    print(f"GO 检测：速度 {v} km/h（提前 {a.go_lead}s 计时）")
+                v = read_speed(img, tpl).value
+                if v is not None and v == 0:
+                    zeros += 1
+                elif v is not None and v >= a.go_speed and zeros >= 3:
+                    print(f"GO 检测：速度 {v} km/h（倒计时确认 {zeros} 帧，提前 {a.go_lead}s）")
                     break
-                time.sleep(0.05)
+                time.sleep(0.03)
             else:
                 print("[警告] 未检测到起步，按当前时刻开始")
 
@@ -233,7 +237,9 @@ def main() -> None:
     ap.add_argument("--auto-start", action="store_true")
     ap.add_argument("--wait-race", type=float, default=40.0)
     ap.add_argument("--wait-go", type=float, default=8.0, help="等 GO（速度>5）的秒数上限，0=不等")
-    ap.add_argument("--go-lead", type=float, default=0.35,
+    ap.add_argument("--go-speed", type=float, default=2.0,
+                    help="判定起步的速度阈值（越小越贴近真实 GO；>5 会晚 ~0.4s）")
+    ap.add_argument("--go-lead", type=float, default=0.15,
                     help="GO 提前量(秒)：速度>5 比真正起步晚约 0.4s，用它把时间轴前移")
     ap.add_argument("--no-nitro", action="store_true")
     ap.add_argument("--log", default=None)
