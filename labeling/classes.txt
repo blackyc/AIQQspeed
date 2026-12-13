@@ -1,8 +1,7 @@
 road
+curb
+wall
 car_self
-car_other
-minimap
 speed_hud
+map_panel
 nitro_hud
-obstacle
-shortcut

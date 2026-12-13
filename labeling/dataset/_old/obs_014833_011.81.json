@@ -1,0 +1,72 @@
+{
+ "version": "2.4.0",
+ "flags": {},
+ "shapes": [
+  {
+   "label": "speed_hud",
+   "points": [
+    [
+     1096.0,
+     694.0
+    ],
+    [
+     1204.0,
+     752.0
+    ]
+   ],
+   "group_id": null,
+   "shape_type": "rectangle",
+   "flags": {}
+  },
+  {
+   "label": "map_panel",
+   "points": [
+    [
+     1006.0,
+     200.0
+    ],
+    [
+     1282.0,
+     470.0
+    ]
+   ],
+   "group_id": null,
+   "shape_type": "rectangle",
+   "flags": {}
+  },
+  {
+   "label": "nitro_hud",
+   "points": [
+    [
+     470.0,
+     690.0
+    ],
+    [
+     812.0,
+     716.0
+    ]
+   ],
+   "group_id": null,
+   "shape_type": "rectangle",
+   "flags": {}
+  },
+  {
+   "label": "car_self",
+   "points": [
+    [
+     500.0,
+     470.0
+    ],
+    [
+     790.0,
+     640.0
+    ]
+   ],
+   "group_id": null,
+   "shape_type": "rectangle",
+   "flags": {}
+  }
+ ],
+ "imagePath": "obs_014833_011.81.jpg",
+ "imageData": null
+}
