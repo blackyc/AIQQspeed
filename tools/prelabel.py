@@ -19,10 +19,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 # (label, shape_type, points) —— 绝对像素，1280x800
+# 只预标需要人确认的自车；HUD 三类位置完全固定，导出时用坐标自动生成，不占人工
 PRE = [
-    ("speed_hud", "rectangle", [(1096, 694), (1204, 752)]),
-    ("map_panel", "rectangle", [(1006, 200), (1282, 470)]),
-    ("nitro_hud", "rectangle", [(470, 690), (812, 716)]),
     ("car_self", "rectangle", [(500, 470), (790, 640)]),
 ]
 
