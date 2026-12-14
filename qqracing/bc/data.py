@@ -130,6 +130,11 @@ class DemoDataset(Dataset):
             rows = load_demo(d, only_race)
             if len(rows) <= window:
                 continue
+            if self.use_mask:
+                mp = CACHE / f"{d.name}_mask_{size[0]}x{size[1]}.npy"
+                if not mp.exists():
+                    print(f"[跳过] {d.name} 缺掩码缓存")
+                    continue
             # 全零 = 按键没采到（UIPI），这种录制直接丢弃，否则模型学到"永远不动"
             if sum(r.get(a, 0) for r in rows for a in ACTIONS) == 0:
                 continue

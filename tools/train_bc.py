@@ -74,6 +74,10 @@ def main() -> None:
     ap.add_argument("--multiscale", action="store_true", default=True,
                     help="多尺度时序窗口(0/50/..800ms)，大幅提升前瞻")
     ap.add_argument("--no-multiscale", dest="multiscale", action="store_false")
+    ap.add_argument("--dirs", default=None, help="逗号分隔的 demo 目录名（空=默认人工作品）")
+    ap.add_argument("--init", default=None, help="从该权重热启动（微调）")
+    ap.add_argument("--tag", default=None, help="模型文件名后缀标记")
+    ap.add_argument("--proprio", action="store_true", help="启用本体感觉支路（实验证明更差，默认关）")
     ap.add_argument("--mask", action="store_true", default=True, help="把路面掩码当第4通道")
     ap.add_argument("--no-mask", dest="mask", action="store_false")
     ap.add_argument("--skip-start", type=float, default=0.0,
@@ -85,8 +89,11 @@ def main() -> None:
     from qqracing.bc.data import MULTI_OFFSETS
 
     offsets = MULTI_OFFSETS if a.multiscale else None
+    from qqracing.bc.data import DEMOS as _DEMOS
+
+    dirs = [ _DEMOS / d.strip() for d in a.dirs.split(",") ] if a.dirs else None
     ds = DemoDataset(window=a.window, size=(w, h), skip_start=a.skip_start, offsets=offsets,
-                     use_mask=a.mask)
+                     use_mask=a.mask, dirs=dirs, include_selfplay=bool(dirs))
     summ = ds.summary()
     print("数据集:", json.dumps(summ, ensure_ascii=False))
     if len(ds) < 50:
@@ -99,9 +106,14 @@ def main() -> None:
     n_in = per * (len(offsets) if offsets else a.window)
     print(f"输入通道 {n_in}（{'多尺度 '+str(len(offsets))+' 帧' if offsets else str(a.window)+' 帧连续'}"
           f"{' + 掩码' if a.mask else ''}）")
-    n_feat = 1 + 3 * len(ACTIONS)
-    print(f"本体感觉特征 {n_feat} 维（过去3帧动作 + 速度）")
+    n_feat = (1 + 3 * len(ACTIONS)) if a.proprio else 0
+    if n_feat:
+        print(f"本体感觉特征 {n_feat} 维（过去3帧动作 + 速度）")
     net = BCNet(in_ch=n_in, n_out=len(ACTIONS), width=a.width, n_feat=n_feat).to(dev)
+    if a.init:
+        ic = torch.load(a.init, map_location="cpu")
+        net.load_state_dict(ic["model"])
+        print("热启动:", a.init)
     opt = torch.optim.AdamW(net.parameters(), lr=a.lr, weight_decay=1e-4)
 
     # 类别极不平衡（drift/brake 常为 0），用 pos_weight 压住"全 0 预测"

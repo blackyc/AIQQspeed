@@ -263,7 +263,8 @@ def main() -> None:
     ck = torch.load(mp, map_location="cuda" if torch.cuda.is_available() else "cpu")
     dev = "cuda" if torch.cuda.is_available() else "cpu"
     in_ch = ck["args"].get("in_ch", 3 * ck["args"]["window"])
-    net = BCNet(in_ch=in_ch, n_out=len(ACTIONS), width=ck["args"]["width"])
+    n_feat = ck["args"].get("n_feat", 0)
+    net = BCNet(in_ch=in_ch, n_out=len(ACTIONS), width=ck["args"]["width"], n_feat=n_feat)
     net.load_state_dict(ck["model"])
     net = net.to(dev).eval()
     size = tuple(ck["args"].get("size", (160, 90)))

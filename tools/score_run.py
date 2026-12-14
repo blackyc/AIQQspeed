@@ -126,6 +126,33 @@ def score(run_dir: Path, idx: dict, stride: int = 4, min_good: int = 120) -> dic
     }
 
 
+def centeredness(run_dir: Path, mask_path: Path, stride: int = 6) -> float | None:
+    """车辆是否保持在中线：逐帧算掩码近端中心相对画面中线的偏移，返回 0~1。
+
+    取近端（画面下方 35%）中心，偏移越大分越低；只看掩码可信的帧。
+    """
+    if not mask_path.exists():
+        return None
+    m = np.load(mask_path, mmap_mode="r")
+    h, w = m.shape[1], m.shape[2]
+    offs = []
+    for i in range(0, len(m), stride):
+        row = np.asarray(m[i])
+        band = row[int(h * 0.62): int(h * 0.92)]
+        ys = np.nonzero(band.any(axis=1))[0]
+        if len(ys) < 6:
+            continue
+        cols = np.nonzero(band.any(axis=0))[0]
+        if len(cols) < 12:
+            continue
+        c = (cols.min() + cols.max()) / 2.0 / w - 0.5
+        offs.append(abs(c))
+    if not offs:
+        return None
+    mean_off = float(np.mean(offs))
+    return float(max(0.0, 1.0 - mean_off / 0.22))
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--run", required=True)
