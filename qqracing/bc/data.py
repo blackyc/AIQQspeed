@@ -124,7 +124,9 @@ class DemoDataset(Dataset):
         self.caches: dict = {}
         self.mask_caches: dict = {}
         if dirs is None:
-            dirs = [d for d in sorted(DEMOS.glob("demo*")) if d.is_dir()]
+            # 任何含 demo.jsonl 的子目录都算数据集（曾写死 glob("demo*")，
+            # 导致 ref_3097 这类回放灌入的数据被静默忽略 -> n=0）
+            dirs = [d for d in sorted(DEMOS.iterdir()) if d.is_dir() and (d / "demo.jsonl").exists()]
         if not include_selfplay:
             # 自跑数据是模型的旧动作，混进来会把"只踩油门"这种坏习惯放大
             dirs = [d for d in dirs if not d.name.startswith(("demo_sp_", "demo_vis_"))]

@@ -1,0 +1,1 @@
+{"versions": [{"version": "v_full", "mode": "full", "runs": ["ref"], "metrics": {"steer_mae": 0.1}, "drift_f1": null, "data_stats": {"drift_duty": 0.6}, "model_signature": "abc"}, {"version": "v_ft", "mode": "finetune", "metrics": {"steer_mae": 0.12}}], "best_version": "v_full", "current_model_signature": "abc", "latest_version": "v_ft"}

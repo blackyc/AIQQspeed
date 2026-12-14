@@ -1,0 +1,17 @@
+{
+  "versions": [
+    {
+      "mode": "finetune",
+      "metrics": {
+        "steer_mae": null,
+        "drift_f1": null
+      },
+      "version": "20261215_024452_finetune",
+      "created_at": "2026-12-15 02:44:52",
+      "checkpoint": "pytest-of-tabe\\pytest-5\\test_register_version_sanitize0\\versions\\20261215_024452_finetune.pt"
+    }
+  ],
+  "best_version": null,
+  "latest_version": "20261215_024452_finetune",
+  "updated_at": "2026-12-15 02:44:52"
+}

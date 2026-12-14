@@ -90,6 +90,74 @@ class KeySource:
                 pass
 
 
+class KeyPoller:
+    """独立线程高频轮询真实按键，产出「事件流」，不受存图帧率限制。
+
+    为什么必须单独开线程：
+      - 存图受 OBS vcam（16.7ms/帧）和 JPEG 编码限制，实测最高 21Hz；
+      - 但动作真值（尤其 <100ms 的短按、漂移起止）要求 ≥120Hz 才能分辨。
+    事件流与帧各自带时间戳，离线按时间对齐即可 —— 这样"标签"不再依赖任何屏幕 OCR。
+    """
+
+    def __init__(self, src, hz: float = 120.0) -> None:
+        import threading
+
+        self.src = src
+        self.dt = 1.0 / max(20.0, hz)
+        self.events: list[tuple[float, str, int]] = []
+        self._state: dict[str, int] = {}
+        self._last_t = 0.0
+        self._stop = threading.Event()
+        self._th = threading.Thread(target=self._loop, name="keypoller", daemon=True)
+        self.samples = 0
+        self.max_age = 0.0
+        self._t0 = None
+
+    def start(self, t0: float) -> None:
+        self._t0 = t0
+        self._th.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._th.join(timeout=1.0)
+
+    def _loop(self) -> None:
+        import time as _t
+
+        prev: dict[str, int] = {}
+        while not self._stop.is_set():
+            now = _t.monotonic() - self._t0
+            try:
+                st = self.src.read()
+            except Exception:  # noqa: BLE001
+                st = prev
+            self.samples += 1
+            for k, v in st.items():
+                if v != prev.get(k, 0):
+                    self.events.append((round(now, 4), k, int(v)))
+            prev = st
+            self._state = st
+            self._last_t = now
+            # 挤掉落后的采样时间，保持恒定频率
+            sleep = self.dt - (_t.monotonic() - self._t0 - now)
+            if sleep > 0:
+                _t.sleep(sleep)
+
+    def state(self) -> tuple[dict[str, int], float]:
+        """返回（最近一次按键状态, 状态距现在多少 ms）。"""
+        import time as _t
+
+        age = 0.0 if self._t0 is None else (_t.monotonic() - self._t0 - self._last_t) * 1000.0
+        age = max(0.0, age)
+        self.max_age = max(self.max_age, age)
+        return dict(self._state), round(age, 1)
+
+    def rates(self) -> dict[str, float]:
+        n = max(1, self.samples)
+        return {k: round(sum(1 for _, kk, v in self.events if kk == k and v) / n, 3)
+                for k in {k for _, k, _ in self.events}}
+
+
 def wait_obs(timeout: float = 90.0):
     """等 OBS WebSocket 就绪（刚启动时会返回 207）。"""
     from qqracing.vision.obs import ObsLink
@@ -109,7 +177,8 @@ def wait_obs(timeout: float = 90.0):
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--secs", type=float, default=120)
-    ap.add_argument("--hz", type=float, default=20.0, help="落盘帧率")
+    ap.add_argument("--hz", type=float, default=60.0, help="落盘帧率（IL 训练用 60）")
+    ap.add_argument("--key-hz", type=float, default=120.0, help="按键轮询频率（事件流，独立于帧率）")
     ap.add_argument("--size", default="1280x800", help="落盘尺寸 WxH（默认原生分辨率）")
     ap.add_argument("--run-id", default=None)
     ap.add_argument("--preview", action="store_true", help="显示实时窗口(会抢焦点，勿用)")
@@ -136,18 +205,22 @@ def main() -> None:
     from collections import defaultdict
     counts = defaultdict(int)
     link = wait_obs()
+    poller = KeyPoller(keysrc, hz=a.key_hz)
+    poller.start(t0)
+    print(f"按键轮询 {a.key_hz:.0f}Hz（独立线程）｜存帧 {a.hz:.0f}Hz")
     with ObsGrabber(backend="vcam", size=(1280, 800), link=link) as g:
         try:
             while time.monotonic() - t0 < a.secs:
                 el = time.monotonic() - t0
-                keys = keysrc.read()
+                keys, age_ms = poller.state()
                 img = g.grab().image
                 if el >= nxt:
                     small = img if (w, h) == (img.shape[1], img.shape[0]) else cv2.resize(img, (w, h), interpolation=cv2.INTER_AREA)
                     name = f"{n:06d}_{el:07.2f}.jpg"
                     cv2.imwrite(str(out / "frames" / name), small, [cv2.IMWRITE_JPEG_QUALITY, 88])
                     log.write(json.dumps({"t": round(el, 3), "f": name,
-                                          "rs": round(float(race_score(img)), 3), **keys}) + "\n")
+                                          "rs": round(float(race_score(img)), 3),
+                                          "key_age_ms": age_ms, **keys}) + "\n")
                     for k, v in keys.items():
                         counts[k] += v
                     n += 1
@@ -167,6 +240,16 @@ def main() -> None:
 
     keysrc.close()
     dur = time.monotonic() - t0
+    # 事件流落盘：高频（默认 120Hz）的按键按下/抬起时刻，独立于帧率
+    try:
+        poller.stop()
+        with (out / "keys_events.jsonl").open("w", encoding="utf-8") as fe:
+            for t_ev, k, v in poller.events:
+                fe.write(json.dumps({"t": t_ev, "key": k, "down": v}) + "\n")
+        print(f"按键事件 {len(poller.events)} 条，轮询 {poller.samples} 次，"
+              f"状态最大滞后 {poller.max_age:.0f}ms -> keys_events.jsonl")
+    except Exception as e:  # noqa: BLE001
+        print(f"[警告] 事件流落盘失败：{e}")
     # 用落盘记录的真实时间戳算实测采样率，回写 meta（历史数据：声明 20Hz，实测 15.87Hz）
     try:
         ts = []

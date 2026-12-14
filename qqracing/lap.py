@@ -18,12 +18,13 @@ import numpy as np
 from .vision.ui import race_score
 
 FINISH_MISS = 8
-CALIB = Path(__file__).resolve().parents[2] / "data" / "lap_calib.json"
+CALIB = Path(__file__).resolve().parents[1] / "data" / "lap_calib.json"
 
 
 @dataclass
 class LapTimer:
     offset: float = 0.0
+    calibrated: bool = False
     t_go: float | None = None
     t_finish: float | None = None
     miss: int = 0
@@ -31,16 +32,27 @@ class LapTimer:
 
     @classmethod
     def load(cls) -> "LapTimer":
-        off = 0.0
+        """⚠️ 没有标定文件时宁可返回「测不出」，也不要用 offset=0 编一个圈速。
+
+        历史教训（2026-12-14 审计）：`data/lap_calib.json` 被清理后，offset 静默变 0，
+        lap 变成「HUD 出现→消失」的墙钟差（含倒计时与结算）；一次中途重撞导致模板失配，
+        就会写出比人工纪录还快的假成绩（best.json 26.91）。宁缺毋滥。
+        """
+        off, ok = 0.0, False
         if CALIB.exists():
             try:
                 off = float(json.loads(CALIB.read_text(encoding="utf-8"))["offset"])
+                ok = True
             except Exception:  # noqa: BLE001
-                off = 0.0
-        return cls(offset=off)
+                ok = False
+        if not ok:
+            print(f"[LapTimer] 缺标定 {CALIB} -> 本轮只记录原始时长(raw)，不给 lap_time。"
+                  f" 用 --calibrate <游戏内圈速> 校准一次即可。")
+        return cls(offset=off, calibrated=ok)
 
     def save_offset(self, offset: float) -> None:
         self.offset = offset
+        self.calibrated = True
         CALIB.parent.mkdir(parents=True, exist_ok=True)
         CALIB.write_text(json.dumps({"offset": round(offset, 3),
                                      "note": "measured_lap - game_lap，用人工圈校准"},
@@ -73,5 +85,7 @@ class LapTimer:
 
     @property
     def lap_time(self) -> float | None:
+        if not self.calibrated:
+            return None
         r = self.raw
         return None if r is None else max(0.0, r - self.offset)

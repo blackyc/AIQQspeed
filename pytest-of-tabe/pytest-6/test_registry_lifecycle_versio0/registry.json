@@ -1,0 +1,39 @@
+{
+  "versions": [
+    {
+      "mode": "full",
+      "metrics": {
+        "steer_mae": 0.1
+      },
+      "version": "20261215_025538_full",
+      "created_at": "2026-12-15 02:55:38",
+      "checkpoint": "pytest-of-tabe\\pytest-6\\test_registry_lifecycle_versio0\\versions\\20261215_025538_full.pt",
+      "promoted": true,
+      "status": "best",
+      "promoted_at": "2026-12-15 02:55:38"
+    },
+    {
+      "mode": "finetune",
+      "metrics": {
+        "steer_mae": 0.09
+      },
+      "version": "20261215_025538_finetune",
+      "created_at": "2026-12-15 02:55:38",
+      "checkpoint": "pytest-of-tabe\\pytest-6\\test_registry_lifecycle_versio0\\versions\\20261215_025538_finetune.pt",
+      "promoted": true,
+      "status": "best",
+      "promoted_at": "2026-12-15 02:55:38"
+    }
+  ],
+  "best_version": "20261215_025538_finetune",
+  "latest_version": "20261215_025538_finetune",
+  "updated_at": "2026-12-15 02:55:38",
+  "best_path": "C:\\Users\\tabe\\Desktop\\AIQQspeed\\pytest-of-tabe\\pytest-6\\test_registry_lifecycle_versio0\\il_best.pt",
+  "rollback_history": [
+    {
+      "at": "2026-12-15 02:55:38",
+      "from": "20261215_025538_full",
+      "to": "20261215_025538_finetune"
+    }
+  ]
+}
