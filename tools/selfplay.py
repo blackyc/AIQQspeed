@@ -23,7 +23,7 @@ from pathlib import Path
 
 import numpy as np
 
-from tools.score_run import build_index, centeredness, score
+from tools.score_run import build_index, centeredness, score, speed_profile
 
 ROOT = Path(__file__).resolve().parents[1]
 DEMOS = ROOT / "data" / "demos"
@@ -45,8 +45,11 @@ def episode_score(run: Path, idx: dict, mask_path: Path | None = None) -> dict:
     s["dir"] = run.name
     c = centeredness(run, mask_path) if mask_path else None
     s["centered"] = round(c, 3) if c is not None else None
-    # 奖励：跑得远是主项，中线保持作为乘性加成（0.7~1.0）
-    s["reward"] = round(float(s["max_progress"]) * (0.7 + 0.3 * (c or 0.0)), 4)
+    sp = speed_profile(run)
+    s.update(sp or {})
+    # 奖励 = 进度 × 中线加成(0.7~1.0) × 低速惩罚(1 - 0.5*低速占比)
+    low = float((sp or {}).get("low_ratio", 0.0))
+    s["reward"] = round(float(s["max_progress"]) * (0.7 + 0.3 * (c or 0.0)) * (1.0 - 0.5 * low), 4)
     (run / "score.json").write_text(json.dumps(s, ensure_ascii=False), encoding="utf-8")
     return s
 
@@ -92,7 +95,8 @@ def main() -> None:
                 subprocess.run([sys.executable, "-m", "tools.build_mask_cache", "--size", "480x270",
                                 "--demos", d.name], cwd=str(ROOT), check=False)
             s = episode_score(d, idx, mp)
-            print(f"  第{e+1}局 {d.name}: 进度 {s['max_progress']:.1%} 中线 {s['centered']} 奖励 {s['reward']:.3f}")
+            print(f"  第{e+1}局 {d.name}: 进度 {s['max_progress']:.1%} 中线 {s['centered']} "
+                  f"低速 {s.get('low_ratio')} 高速 {s.get('fast_ratio')} 奖励 {s['reward']:.3f}")
             runs.append((key_of(s), d, s))
 
         if not runs:

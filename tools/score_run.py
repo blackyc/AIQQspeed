@@ -153,6 +153,33 @@ def centeredness(run_dir: Path, mask_path: Path, stride: int = 6) -> float | Non
     return float(max(0.0, 1.0 - mean_off / 0.22))
 
 
+def speed_profile(run_dir: Path, stride: int = 4) -> dict | None:
+    """用相邻帧灰度差当速度代理（速度表读数不可靠，实测恒为 320）。
+
+    返回 low_ratio（几乎不动的时间占比）、fast_ratio（高速占比）和分位参考。
+    """
+    files = sorted(glob.glob(str(run_dir / "frames" / "*.jpg")))[::stride]
+    if len(files) < 5:
+        return None
+    prev, diffs = None, []
+    for f in files:
+        g = cv2.imread(f, cv2.IMREAD_GRAYSCALE)
+        if g is None:
+            continue
+        g = cv2.resize(g, (160, 100), interpolation=cv2.INTER_AREA).astype(np.int16)
+        if prev is not None:
+            diffs.append(float(np.abs(g - prev).mean()))
+        prev = g
+    if len(diffs) < 5:
+        return None
+    d = np.array(diffs)
+    p90 = float(np.percentile(d, 90))
+    low = float((d < max(2.5, p90 * 0.12)).mean())      # 基本不动/极低速
+    fast = float((d > p90 * 0.55).mean())               # 高速段
+    return {"low_ratio": round(low, 3), "fast_ratio": round(fast, 3),
+            "p90": round(p90, 1), "median": round(float(np.median(d)), 1)}
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--run", required=True)

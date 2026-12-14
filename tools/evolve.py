@@ -175,6 +175,17 @@ def run_once(net, dev, ck, cap, bridge, out: Path, secs: float, save_hz: float,
             xt = torch.from_numpy(x).permute(2, 0, 1).float().div(255).unsqueeze(0).to(dev)
             prob = torch.sigmoid(net(xt)).squeeze(0).cpu().numpy()
         keys = [ACTION_KEYS[ACTIONS[i]] for i, p in enumerate(prob) if p >= 0.5]
+
+        # 给外部可视化（key_hud）写一份推理状态
+        try:
+            _st = ROOT / "data" / "state"
+            _st.mkdir(parents=True, exist_ok=True)
+            (_st / "keys.json").write_text(
+                json.dumps({"t": round(time.time(), 3), "prob": [round(float(x), 3) for x in prob],
+                            "keys": keys, "t_race": round(el, 2)}, ensure_ascii=False),
+                encoding="utf-8")
+        except Exception:  # noqa: BLE001
+            pass
         if "UP" not in keys and prob[0] >= 0.30:      # 低阈值兜底：别让车完全没动力
             keys.append("UP")
 
