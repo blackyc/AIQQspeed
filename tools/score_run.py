@@ -24,7 +24,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 DEMOS = ROOT / "data" / "demos"
 INDEX = ROOT / "data" / "cache" / "place_index.npz"
-REF_DEMO = "demo5_021640"          # 参考轨迹（人工，31 秒一圈）
+REF_DEMO = "demo_grip_20261214"          # 参考轨迹（人工，31 秒一圈）
 
 
 def build_index(step: int = 4, size=(320, 200)) -> dict:

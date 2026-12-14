@@ -31,13 +31,26 @@ STATE = ROOT / "data" / "selfplay" / "state.json"
 HUMAN = ["demo3_011312", "demo4_011906", "demo5_021640", "demo6_021814", "demo7_021945"]
 
 
-def run_episode(model: str, secs: float) -> Path | None:
+def run_episode(model: str, secs: float, extra: list[str] | None = None) -> Path | None:
     before = {p.name for p in DEMOS.glob("demo_sp_*")}
     cmd = [sys.executable, "-m", "tools.evolve", "--rounds", "1", "--secs", str(secs),
-           "--auto-start", "--retrain-after", "999", "--relax", "99999", "--model", model]
+           "--auto-start", "--retrain-after", "999", "--relax", "99999", "--model", model] + (extra or [])
     subprocess.run(cmd, cwd=str(ROOT), check=False)
     after = [p for p in DEMOS.glob("demo_sp_*") if p.name not in before]
     return max(after, key=lambda p: p.stat().st_mtime) if after else None
+
+
+def ensure_state_cache(name: str) -> None:
+    """给自跑局生成隐藏状态缓存（4 维/帧）。"""
+    from qqracing.vision.road_state import road_state
+
+    mp = ROOT / "data" / "cache" / f"{name}_mask_480x270.npy"
+    sp = ROOT / "data" / "cache" / f"{name}_state_480x270.npy"
+    if sp.exists() or not mp.exists():
+        return
+    m = np.load(mp, mmap_mode="r")
+    S = np.stack([road_state(np.asarray(m[i])) for i in range(len(m))])
+    np.save(sp, S.astype(np.float32))
 
 
 def episode_score(run: Path, idx: dict, mask_path: Path | None = None) -> dict:
@@ -72,8 +85,35 @@ def main() -> None:
     ap.add_argument("--epochs", type=int, default=25)
     ap.add_argument("--lr", type=float, default=3e-4)
     ap.add_argument("--patience", type=int, default=4)
+    ap.add_argument("--log", default=None, help="同时写一份日志文件")
     ap.add_argument("--dry", action="store_true")
+    ap.add_argument("--no-drift", action="store_true")
+    ap.add_argument("--no-boost", action="store_true")
+    ap.add_argument("--grip", action="store_true", help="抓地训练（漂移/喷气/道具标签清零）")
+    ap.add_argument("--state", action="store_true", help="使用隐藏状态特征（4维）")
+    ap.add_argument("--no-val", action="store_true", default=True, help="跳过验证（默认开）")
     a = ap.parse_args()
+
+    if a.log:
+        class _Tee:
+            def __init__(self, *st):
+                self.st = st
+            def write(self, x):
+                for t in self.st:
+                    t.write(x)
+                    try:
+                        t.flush()
+                    except Exception:  # noqa: BLE001
+                        pass
+                return len(x)
+            def flush(self):
+                for t in self.st:
+                    t.flush()
+            def isatty(self):
+                return getattr(self.st[0], "isatty", lambda: False)()
+        f = open(a.log, "a", encoding="utf-8")
+        sys.stdout = _Tee(sys.__stdout__, f)
+        sys.stderr = _Tee(sys.__stderr__, f)
 
     idx = build_index()
     model = a.model
@@ -86,7 +126,8 @@ def main() -> None:
         print(f"\n===== 第 {g+1}/{a.gens} 代 | 模型 {Path(model).name} =====")
         runs = []
         for e in range(a.eps):
-            d = run_episode(model, a.secs)
+            extra = (["--no-drift"] if a.no_drift else []) + (["--no-boost"] if a.no_boost else [])
+            d = run_episode(model, a.secs, extra)
             if not d:
                 print(f"  第{e+1}局：没产生数据，跳过")
                 continue
@@ -94,6 +135,7 @@ def main() -> None:
             if not mp.exists():
                 subprocess.run([sys.executable, "-m", "tools.build_mask_cache", "--size", "480x270",
                                 "--demos", d.name], cwd=str(ROOT), check=False)
+            ensure_state_cache(d.name)
             s = episode_score(d, idx, mp)
             print(f"  第{e+1}局 {d.name}: 进度 {s['max_progress']:.1%} 中线 {s['centered']} "
                   f"低速 {s.get('low_ratio')} 高速 {s.get('fast_ratio')} 奖励 {s['reward']:.3f}")
@@ -129,15 +171,23 @@ def main() -> None:
 
         dirs = HUMAN + [d.name for _, d, _ in top]
         out = ROOT / "data" / "models" / f"sp_g{g+1}_{time.strftime('%H%M%S')}.pt"
+        t_mark = time.time()
         cmd = [sys.executable, "-m", "tools.train_bc", "--epochs", str(a.epochs),
                "--size", "480x270", "--width", "64", "--skip-start", "1.0", "--mask",
                "--bs", "64", "--dirs", ",".join(dirs), "--init", model,
                "--lr", str(a.lr)]
-        print(f"  [训练] {len(dirs)} 个数据源 -> {out.name}")
+        if a.grip:
+            cmd.append("--grip")
+        if a.state:
+            cmd.append("--state")
+        if a.no_val:
+            cmd.append("--no-val")
+        print(f"  [训练] {len(dirs)} 个数据源 -> {out.name}（{a.epochs} 轮，带进度条）")
         subprocess.run(cmd, cwd=str(ROOT), check=False)
-        latest = sorted((ROOT / "data" / "models").glob("bc_*.pt"), key=lambda p: p.stat().st_mtime)
-        if latest:
-            model = str(latest[-1])
+        fresh = [p for p in (ROOT / "data" / "models").glob("bc_*.pt") if p.stat().st_mtime >= t_mark - 1]
+        if fresh:
+            model = str(max(fresh, key=lambda p: p.stat().st_mtime))
+            print("  新模型:", Path(model).name)
 
     print("\n代际记录:", json.dumps(hist, ensure_ascii=False))
 

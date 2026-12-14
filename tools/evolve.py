@@ -55,7 +55,25 @@ START_BOOST_SECS = 1.2   # 起步交给规则的时长，之后交模型
 
 def run_once(net, dev, ck, cap, bridge, out: Path, secs: float, save_hz: float,
              size: tuple[int, int], hwnd: int | None = None,
-             nitro_key: str = "W", use_boost: bool = True) -> dict:
+             nitro_key: str = "W", use_boost: bool = True, opts=None) -> dict:
+    if opts is not None:
+        class _A:
+            steer_thr = getattr(opts, "steer_thr", 0.35)
+            drift_thr = getattr(opts, "drift_thr", 0.80)
+            no_drift = getattr(opts, "no_drift", False)
+            drift_hold = getattr(opts, "drift_hold", 0.30)
+            drift_cool = getattr(opts, "drift_cool", 0.50)
+            no_boost = getattr(opts, "no_boost", False)
+        a = _A()
+    else:
+        class _A2:
+            steer_thr = 0.35
+            drift_thr = 0.80
+            no_drift = False
+            drift_hold = 0.30
+            drift_cool = 0.50
+            no_boost = False
+        a = _A2()
     """开一圈：等 HUD 出现 -> 推理驱动 -> 等 HUD 消失。"""
     w, h = size
     win = ck["args"]["window"]
@@ -78,7 +96,10 @@ def run_once(net, dev, ck, cap, bridge, out: Path, secs: float, save_hz: float,
     prev_img = None
     still_since = 0.0
     resets = 0
+    last_reset = 0.0
     prev_drift = False
+    drift_until = 0.0
+    drift_cool = 0.0
     boosts = 0
     armed = False
     # 训练帧率 20Hz、驱动帧率 60Hz：窗口必须按 20Hz 采样，否则时间轴被压缩 3 倍
@@ -122,6 +143,11 @@ def run_once(net, dev, ck, cap, bridge, out: Path, secs: float, save_hz: float,
             float(cv2.absdiff(gimg, prev_img).mean()) > 4.0
         if moved:
             armed = True          # 见到过明显位移，之后才允许判定卡墙
+        # 复位后冷却：刚按 R 完，车可能还在原地/重新起步，这段时间不判定卡墙
+        if armed and time.monotonic() - last_reset < 4.0:
+            still_since = 0.0
+            prev_img = gimg
+            armed = False
         if armed and prev_img is not None and prev_img.shape == gimg.shape:
             if float(cv2.absdiff(gimg, prev_img).mean()) < 1.8:
                 if still_since == 0.0:
@@ -131,6 +157,8 @@ def run_once(net, dev, ck, cap, bridge, out: Path, secs: float, save_hz: float,
                         bridge.release()
                         bridge.tap("R", 0.06)
                         resets += 1
+                        last_reset = time.monotonic()
+                        armed = False
                     except Exception as e:  # noqa: BLE001
                         if resets == 0:
                             print(f"  [复位不可用] {e} —— 桥是旧版本，重启桥后才有 R 键")
@@ -171,10 +199,42 @@ def run_once(net, dev, ck, cap, bridge, out: Path, secs: float, save_hz: float,
                 x[:, :, k * 4 + 3] = fr_msk * 255
         else:
             x = np.concatenate([cv2.cvtColor(f, cv2.COLOR_BGR2RGB) for f in pick], axis=2)
+        ft_t = None
+        if getattr(net, "n_feat", 0) == 4:
+            from qqracing.vision.road_state import road_state
+            st = road_state(pick[-1][1])
+            ft_t = torch.from_numpy(st[None, :]).float().to(dev)
         with torch.no_grad():
             xt = torch.from_numpy(x).permute(2, 0, 1).float().div(255).unsqueeze(0).to(dev)
-            prob = torch.sigmoid(net(xt)).squeeze(0).cpu().numpy()
-        keys = [ACTION_KEYS[ACTIONS[i]] for i, p in enumerate(prob) if p >= 0.5]
+            prob = torch.sigmoid(net(xt, ft_t)).squeeze(0).cpu().numpy()
+        # ---- 推理后处理：更灵敏的方向 + 漂移门槛/最短保持/冷却 ----
+        p_acc, p_nit, p_brk, p_left, p_right, p_drift, p_item = [float(x) for x in prob]
+        now_t = time.monotonic()
+        keys: list[str] = []
+        if p_acc >= 0.5:
+            keys.append("UP")
+        if p_brk >= 0.6:
+            keys.append("DOWN")
+        # 方向：谁大听谁的，二选一，阈值低一点更跟手
+        if p_left >= a.steer_thr or p_right >= a.steer_thr:
+            if p_left >= p_right:
+                keys.append("LEFT")
+            else:
+                keys.append("RIGHT")
+        # 漂移：高阈值 + 最短保持 + 冷却，避免"一触发就漂 / 松了停不下来"
+        drifting = now_t < drift_until
+        if not a.no_drift:
+            if drifting:
+                # 最短保持时间到了 + 模型也不想漂 -> 松
+                if now_t >= drift_until and p_drift < 0.5:
+                    drifting = False
+            elif p_drift >= a.drift_thr and now_t > drift_cool:
+                drift_until = now_t + a.drift_hold
+                drifting = True
+        if drifting:
+            keys.append("SHIFT")
+        if (not drifting) and prev_drift:
+            drift_cool = now_t + a.drift_cool
 
         # 给外部可视化（key_hud）写一份推理状态
         try:
@@ -182,7 +242,7 @@ def run_once(net, dev, ck, cap, bridge, out: Path, secs: float, save_hz: float,
             _st.mkdir(parents=True, exist_ok=True)
             (_st / "keys.json").write_text(
                 json.dumps({"t": round(time.time(), 3), "prob": [round(float(x), 3) for x in prob],
-                            "keys": keys, "t_race": round(el, 2)}, ensure_ascii=False),
+                            "keys": keys, "t_race": round(time.time() - t0, 2)}, ensure_ascii=False),
                 encoding="utf-8")
         except Exception:  # noqa: BLE001
             pass
@@ -191,7 +251,7 @@ def run_once(net, dev, ck, cap, bridge, out: Path, secs: float, save_hz: float,
 
         # 小喷规则：漂移结束的瞬间按 W（不松 ↑）——旧数据没有 nitro 标签，用规则兜底
         drift_now = "SHIFT" in keys
-        if prev_drift and not drift_now:
+        if use_boost and prev_drift and not drift_now:
             try:
                 bridge.tap("W", 0.06)
                 boosts += 1
@@ -211,7 +271,7 @@ def run_once(net, dev, ck, cap, bridge, out: Path, secs: float, save_hz: float,
             name = f"{n:06d}_{el:07.2f}.jpg"
             cv2.imwrite(str(frames_dir / name), save_img, [cv2.IMWRITE_JPEG_QUALITY, 85])
             log.write(json.dumps({"t": round(el, 3), "f": name,
-                                  **{a: int(p >= 0.5) for a, p in zip(ACTIONS, prob)}}) + "\n")
+                                  **{act: int(key in keys) for act, key in ACTION_KEYS.items()}}) + "\n")
             n += 1
             next_shot = el + 1.0 / save_hz
     log.close()
@@ -232,6 +292,12 @@ def main() -> None:
     ap.add_argument("--auto-start", action="store_true")
     ap.add_argument("--calibrate", type=float, default=None, help="用游戏内成绩校准计时偏移")
     ap.add_argument("--retrain-after", type=int, default=1, help="保存几圈后重训一次")
+    ap.add_argument("--steer-thr", type=float, default=0.35, help="左右方向触发阈值（越低越灵敏）")
+    ap.add_argument("--drift-thr", type=float, default=0.80, help="漂移触发阈值")
+    ap.add_argument("--no-drift", action="store_true", help="禁用漂移（简单图先不漂）")
+    ap.add_argument("--no-boost", action="store_true", help="禁用喷气(W)")
+    ap.add_argument("--drift-hold", type=float, default=0.30, help="漂移最短按住时长(s)")
+    ap.add_argument("--drift-cool", type=float, default=0.50, help="漂移后冷却(s)")
     ap.add_argument("--relax", type=float, default=1.0,
                     help="达标放宽秒数。新手期给大值（如 60）先囤数据，再逐步收紧到 1.0")
     a = ap.parse_args()
@@ -322,7 +388,7 @@ def main() -> None:
                         break
             out = DEMOS / f"demo_sp_{gen}_{r:02d}"
             res = run_once(net, dev, ck, cap, b, out, a.secs, a.save_hz, size,
-                           window.find_window())
+                           window.find_window(), use_boost=not a.no_boost, opts=a)
             lap = res["lap"]
             print(f"圈速 {lap if lap is None else round(lap, 2)}s | 原始 {res['raw']}s | "
                   f"帧 {res['frames']} | 用时 {res['secs']}s | 复位 {res.get('resets', 0)}次 | 小喷 {res.get('boosts', 0)}次")

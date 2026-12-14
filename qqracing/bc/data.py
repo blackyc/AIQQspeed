@@ -111,10 +111,14 @@ class DemoDataset(Dataset):
                  stride: int = 1, only_race: bool = True, demos: list[str] | None = None,
                  skip_start: float = 0.0, include_selfplay: bool = False,
                  dirs: list[Path] | None = None,
-                 offsets: list[int] | None = None, use_mask: bool = False) -> None:
+                 offsets: list[int] | None = None, use_mask: bool = False,
+                 grip_only: bool = False, use_state: bool = False) -> None:
         self.window = window
         self.offsets = offsets
         self.use_mask = use_mask
+        self.grip_only = grip_only
+        self.use_state = use_state
+        self.state_caches: dict = {}
         self.size = size
         self.samples: list[Sample] = []
         self.caches: dict = {}
@@ -123,7 +127,7 @@ class DemoDataset(Dataset):
             dirs = [d for d in sorted(DEMOS.glob("demo*")) if d.is_dir()]
         if not include_selfplay:
             # 自跑数据是模型的旧动作，混进来会把"只踩油门"这种坏习惯放大
-            dirs = [d for d in dirs if not d.name.startswith("demo_sp_")]
+            dirs = [d for d in dirs if not d.name.startswith(("demo_sp_", "demo_vis_"))]
         if demos:
             dirs = [d for d in dirs if d.name in demos]
         for d in dirs:
@@ -148,6 +152,11 @@ class DemoDataset(Dataset):
                     mk = np.load(mpath, mmap_mode="r")
                     if len(mk) == len(rows):
                         self.mask_caches[d.name] = mk
+                sp = CACHE / f"{d.name}_state_{size[0]}x{size[1]}.npy"
+                if self.use_state and sp.exists():
+                    st_arr = np.load(sp)
+                    if len(st_arr) == len(rows):
+                        self.state_caches[d.name] = st_arr
             except Exception:  # noqa: BLE001
                 cache = None
             # 速度标量：相邻帧灰度差（20Hz 下的画面变化率），当作"我有多快"的代理
@@ -171,13 +180,22 @@ class DemoDataset(Dataset):
                 if skip_start and rows[i].get("t", 0.0) - t_race0 < skip_start:
                     continue
                 act = np.array([rows[i].get(a, 0) for a in ACTIONS], dtype=np.float32)
+                if grip_only:
+                    for k in ("drift", "nitro", "item"):
+                        if k in ACTIONS:
+                            act[ACTIONS.index(k)] = 0.0
                 # 本体感觉特征：过去 3 帧动作（21 维）+ 速度标量（1 维）
                 hist = []
                 for k in (3, 2, 1):
                     j = max(0, i - k)
                     hist.extend(rows[j].get(a, 0) for a in ACTIONS)
                 spd = float(np.sign(speed[i])) * min(1.0, speed[i]) if speed is not None else 0.0
-                feat = np.array(hist + [spd], dtype=np.float32)
+                if self.use_state:
+                    stc = self.state_caches.get(d.name)
+                    feat = (np.asarray(stc[i], np.float32) if stc is not None and i < len(stc)
+                            else np.zeros(4, np.float32))
+                else:
+                    feat = np.array(hist + [spd], dtype=np.float32)
                 idxs = [i + o if self.offsets else i - (window - 1 - k)
                         for k, o in enumerate(self.offsets or range(window))]
                 self.samples.append(Sample([(d.name, j) for j in idxs], act, d.name, feat))

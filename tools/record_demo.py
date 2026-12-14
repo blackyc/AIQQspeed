@@ -46,7 +46,9 @@ def pressed(vks: tuple[int, ...]) -> bool:
 
 
 def snapshot() -> dict[str, int]:
-    return {name: int(pressed(vks)) for name, vks in ACTIONS.items()}
+    d = {name: int(pressed(vks)) for name, vks in ACTIONS.items()}
+    d.setdefault("nitro", int(pressed((0x57,))))
+    return d
 
 
 class KeySource:
@@ -131,7 +133,8 @@ def main() -> None:
     n = 0
     t0 = time.monotonic()
     nxt = 0.0
-    counts = {k: 0 for k in ACTIONS}
+    from collections import defaultdict
+    counts = defaultdict(int)
     link = wait_obs()
     with ObsGrabber(backend="vcam", size=(1280, 800), link=link) as g:
         try:

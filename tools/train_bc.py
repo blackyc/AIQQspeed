@@ -78,6 +78,9 @@ def main() -> None:
     ap.add_argument("--init", default=None, help="从该权重热启动（微调）")
     ap.add_argument("--tag", default=None, help="模型文件名后缀标记")
     ap.add_argument("--proprio", action="store_true", help="启用本体感觉支路（实验证明更差，默认关）")
+    ap.add_argument("--grip", action="store_true", help="抓地模式：把漂移/喷气/道具标签清零")
+    ap.add_argument("--state", action="store_true", help="喂入隐藏状态（路面几何 4 维）")
+    ap.add_argument("--no-val", action="store_true", help="跳过验证（进化微调用，快 30%）")
     ap.add_argument("--mask", action="store_true", default=True, help="把路面掩码当第4通道")
     ap.add_argument("--no-mask", dest="mask", action="store_false")
     ap.add_argument("--skip-start", type=float, default=0.0,
@@ -93,7 +96,8 @@ def main() -> None:
 
     dirs = [ _DEMOS / d.strip() for d in a.dirs.split(",") ] if a.dirs else None
     ds = DemoDataset(window=a.window, size=(w, h), skip_start=a.skip_start, offsets=offsets,
-                     use_mask=a.mask, dirs=dirs, include_selfplay=bool(dirs))
+                     use_mask=a.mask, dirs=dirs, include_selfplay=bool(dirs), grip_only=a.grip,
+                     use_state=a.state)
     summ = ds.summary()
     print("数据集:", json.dumps(summ, ensure_ascii=False))
     if len(ds) < 50:
@@ -106,9 +110,14 @@ def main() -> None:
     n_in = per * (len(offsets) if offsets else a.window)
     print(f"输入通道 {n_in}（{'多尺度 '+str(len(offsets))+' 帧' if offsets else str(a.window)+' 帧连续'}"
           f"{' + 掩码' if a.mask else ''}）")
-    n_feat = (1 + 3 * len(ACTIONS)) if a.proprio else 0
+    if a.state:
+        n_feat = 4
+    elif a.proprio:
+        n_feat = 1 + 3 * len(ACTIONS)
+    else:
+        n_feat = 0
     if n_feat:
-        print(f"本体感觉特征 {n_feat} 维（过去3帧动作 + 速度）")
+        print(f"附加上下文特征 {n_feat} 维" + ("（隐藏状态: 横向偏移/航向/路宽/可信度）" if a.state else "（本体感觉）"))
     net = BCNet(in_ch=n_in, n_out=len(ACTIONS), width=a.width, n_feat=n_feat).to(dev)
     if a.init:
         ic = torch.load(a.init, map_location="cpu")
@@ -133,6 +142,12 @@ def main() -> None:
     ckpt = OUT / f"bc_{time.strftime('%Y%m%d_%H%M%S')}.pt"
     scaler = torch.amp.GradScaler("cuda", enabled=(a.amp and dev == "cuda"))
     aug = True
+    from tqdm import tqdm
+
+    bar = tqdm(total=a.epochs, desc="训练", unit="轮", ncols=90, dynamic_ncols=False)
+    from tqdm import tqdm
+
+    bar = tqdm(total=a.epochs, desc="训练", unit="轮", ncols=96, mininterval=0.3)
     for ep in range(1, a.epochs + 1):
         t_ep = time.time()
         net.train()
@@ -150,32 +165,41 @@ def main() -> None:
             scaler.step(opt)
             scaler.update()
             tl += loss.item() * len(x)
-        tl /= len(tr)
+        tl /= max(1, len(tr))
 
         net.eval()
         vl, correct, total = 0.0, np.zeros(len(ACTIONS)), 0
-        with torch.no_grad():
-            for x, y, ft in dl_va:
-                x = x.to(dev, non_blocking=True).permute(0, 3, 1, 2).contiguous().float().div_(255.0)
-            if aug:
-                x = (x * torch.empty(1, 1, 1, 1, device=dev).uniform_(0.85, 1.15)).clamp_(0, 1)
-                y = y.to(dev, non_blocking=True)
-                logit = net(x, ft.to(dev, dtype=torch.float32))
-                vl += lossf(logit, y).item() * len(x)
-                pred = (torch.sigmoid(logit) > 0.5).float()
-                correct += (pred == y).sum(0).cpu().numpy()
-                total += len(y)
-        vl /= max(1, len(va))
-        acc = correct / max(1, total)
-        if vl < best:
-            best = vl
+        if not a.no_val:
+            with torch.no_grad():
+                for x, y, ft in dl_va:
+                    x = x.to(dev, non_blocking=True).permute(0, 3, 1, 2).contiguous().float().div_(255.0)
+                    y = y.to(dev, non_blocking=True)
+                    logit = net(x, ft.to(dev, dtype=torch.float32))
+                    vl += lossf(logit, y).item() * len(x)
+                    pred = (torch.sigmoid(logit) > 0.5).float()
+                    correct += (pred == y).sum(0).cpu().numpy()
+                    total += len(y)
+            vl /= max(1, len(va))
+            acc = correct / max(1, total)
+            if vl < best:
+                best = vl
+                torch.save({"model": net.state_dict(), "args": {**{k: v for k, v in vars(a).items() if k != "size_list"},
+                              "size": [w, h], "offsets": offsets, "in_ch": n_in, "n_feat": n_feat},
+                            "duty": summ["duty"], "actions": ACTIONS}, ckpt)
+        else:
+            # 跳过验证：直接保存最新权重（进化微调用）
             torch.save({"model": net.state_dict(), "args": {**{k: v for k, v in vars(a).items() if k != "size_list"},
                           "size": [w, h], "offsets": offsets, "in_ch": n_in, "n_feat": n_feat},
                         "duty": summ["duty"], "actions": ACTIONS}, ckpt)
+
+        bar.update(1)
+        bar.set_postfix(loss=f"{tl:.4f}", val=("skip" if a.no_val else f"{vl:.4f}"),
+                        spd=f"{time.time() - t_ep:.1f}s")
         if ep % 5 == 0 or ep == 1:
-            print(f"  (ep{ep} 耗时 {time.time() - t_ep:.1f}s)")
-            print(f"ep{ep:3d} loss {tl:.4f} val {vl:.4f} "
-                  f"acc " + " ".join(f"{k}:{v:.2f}" for k, v in zip(ACTIONS, acc)))
+            bar.write(f"  ep{ep:3d} loss {tl:.4f}" + ("" if a.no_val else f" val {vl:.4f} "
+                      "acc " + " ".join(f"{k}:{v:.2f}" for k, v in zip(ACTIONS, acc))))
+    bar.close()
+
 
     print(f"\n最佳 val {best:.4f} -> {ckpt}")
     print("注意：accel 基线只需常输出 1 就能到 "
