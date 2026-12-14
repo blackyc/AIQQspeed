@@ -196,9 +196,9 @@ def run_once(net, dev, ck, cap, bridge, out: Path, secs: float, save_hz: float,
                 window.focus(window.find_window())
         el = time.time() - t0
         if el >= next_shot:
-            save_img = cv2.resize(img, (w, h), interpolation=cv2.INTER_AREA)
+            save_img = img   # 存原分辨率，供后续 detect / 掩码 / 复盘使用
             name = f"{n:06d}_{el:07.2f}.jpg"
-            cv2.imwrite(str(frames_dir / name), save_img, [cv2.IMWRITE_JPEG_QUALITY, 88])
+            cv2.imwrite(str(frames_dir / name), save_img, [cv2.IMWRITE_JPEG_QUALITY, 85])
             log.write(json.dumps({"t": round(el, 3), "f": name,
                                   **{a: int(p >= 0.5) for a, p in zip(ACTIONS, prob)}}) + "\n")
             n += 1

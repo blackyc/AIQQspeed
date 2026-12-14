@@ -1,0 +1,50 @@
+{
+  "overlay": {
+    "title": "Key Overlay",
+    "font_family": "Microsoft YaHei",
+    "transparent_color": "#010101",
+    "idle_bg": "#1E222A",
+    "idle_fg": "#A0A8B7",
+    "active_bg": "#00C896",
+    "active_fg": "#FFFFFF",
+    "border_color": "#343B48"
+  },
+  "actions": [
+    {
+      "id": "accelerate",
+      "name": "向前加速",
+      "primary": "Up",
+      "secondary": "W"
+    },
+    {
+      "id": "brake",
+      "name": "向后减速",
+      "primary": "Down",
+      "secondary": "S"
+    },
+    {
+      "id": "turn_left",
+      "name": "向左转",
+      "primary": "Left",
+      "secondary": "A"
+    },
+    {
+      "id": "turn_right",
+      "name": "向右转",
+      "primary": "Right",
+      "secondary": "D"
+    },
+    {
+      "id": "drift",
+      "name": "漂移键",
+      "primary": "Shift",
+      "secondary": "Q"
+    },
+    {
+      "id": "use_item",
+      "name": "使用道具",
+      "primary": "Ctrl",
+      "secondary": "E"
+    }
+  ]
+}

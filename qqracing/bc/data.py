@@ -68,6 +68,10 @@ def load_demo(demo: Path, only_race: bool = True) -> list[dict]:
             pass
     keep = []
     for i, r in enumerate(all_rows):
+        if "rs" in r:                       # 录制/自跑自带判别分
+            if r["rs"] > 0.8:
+                keep.append(i)
+            continue
         img = cv2.imread(str(r["path"]))
         if img is None or detect(img).name != "race":
             continue
@@ -106,6 +110,7 @@ class DemoDataset(Dataset):
     def __init__(self, window: int = 3, size: tuple[int, int] = (160, 90),
                  stride: int = 1, only_race: bool = True, demos: list[str] | None = None,
                  skip_start: float = 0.0, include_selfplay: bool = False,
+                 dirs: list[Path] | None = None,
                  offsets: list[int] | None = None, use_mask: bool = False) -> None:
         self.window = window
         self.offsets = offsets
@@ -114,7 +119,8 @@ class DemoDataset(Dataset):
         self.samples: list[Sample] = []
         self.caches: dict = {}
         self.mask_caches: dict = {}
-        dirs = [d for d in sorted(DEMOS.glob("demo*")) if d.is_dir()]
+        if dirs is None:
+            dirs = [d for d in sorted(DEMOS.glob("demo*")) if d.is_dir()]
         if not include_selfplay:
             # 自跑数据是模型的旧动作，混进来会把"只踩油门"这种坏习惯放大
             dirs = [d for d in dirs if not d.name.startswith("demo_sp_")]
