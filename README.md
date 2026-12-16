@@ -2,6 +2,7 @@
 
 > 状态（2026-12-16）：**纯视觉 + 模仿学习（BC/IL）路线已停用，项目全面转向内存方案，准备重构。**
 > 旧代码、模型、数据集与标注工程已清理；本仓库只保留内存采样/分析工具、提权输入桥、少量历史文档与示例图。
+> 完整失败复盘见 [`FAILED_APPROACHES.md`](FAILED_APPROACHES.md)。
 
 ## 当前目录
 
@@ -12,7 +13,7 @@ AIQQspeed/
 │  ├─ controller/      # SendInput 键盘控制器（带焦点安全检查）
 │  ├─ game/            # 窗口查找、前台/客户区信息
 │  ├─ mem/             # CE 桥客户端（CE_MCP_Bridge_v99，内核读内存）
-│  ├─ tasks/           # 桥热加载任务：mem_probe/mem_scan/mem_diag/mem_debug/ace_probe/type_text
+│  ├─ tasks/           # 桥热加载任务：mem_probe/mem_scan/mem_diag/mem_debug/ace_probe/type_text/ce_rpc
 │  ├─ vision/capture.py# 仅保留截图抓帧工具（mss），不是驾驶视觉模型
 │  ├─ race.py          # 比赛流程：开始/离开比赛、in_race 判定
 │  └─ __init__.py
@@ -22,8 +23,7 @@ AIQQspeed/
 │  ├─ analyze_trace.py # 内存轨迹离线分析
 │  ├─ dump_map_table.py# 导出地图名表（Top-Kart.dll 静态内存）
 │  ├─ sav_parse.py / sav_report.py / sav_probe.py  # .sav 离线轨迹解析/统计
-│  ├─ resolve_classes.py / syscall_probe.py / dup_probe.py / elev_probe*.py
-│  ├─ match_probe.py / memtest.py / ace_toggle.py / capture.py / click.py
+│  └─ resolve_classes.py / ace_toggle.py / capture.py / click.py
 ├─ data/               # 运行数据（.gitignore 忽略），仅保留少量内存参考样本
 │  ├─ reports/map_table.json
 │  ├─ reports/live_trace_20261215_150627.jsonl (+_analysis.json)
@@ -35,6 +35,7 @@ AIQQspeed/
 │  └─ history/                # 旧视觉/IL/标注/训练文档（历史归档）
 ├─ key_hud.py / key_overlay.py / key_mapping.json  # 按键 HUD/叠加层
 ├─ start_bridge.bat / start_bridge_admin.bat        # 提权桥启动脚本
+├─ FAILED_APPROACHES.md                             # 完整失败经验总结
 └─ README.md
 ```
 
@@ -110,6 +111,12 @@ AIQQspeed/
 
 ## 环境
 
-- Windows + Python `.venv`（已安装 opencv-python、numpy、mss、pywin32 等）。
+- Windows + Python 3.12。仓库不包含 `.venv`，首次运行：
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install opencv-python numpy mss pywin32
+```
+
 - 游戏窗口 `GameApp` 1280×800；需要管理员权限的提权桥。
 - 历史文档见 `docs/history/`，当前内存资料见 `docs/内存解析-地图与坐标.md`。

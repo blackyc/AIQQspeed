@@ -33,15 +33,28 @@ class CEClient:
         import win32file
 
         self._win32file = win32file
-        self._handle = win32file.CreateFile(
-            PIPE_NAME,
-            win32file.GENERIC_READ | win32file.GENERIC_WRITE,
-            0,
-            None,
-            win32file.OPEN_EXISTING,
-            0,
-            None,
-        )
+        deadline = time.time() + self.timeout
+        while True:
+            try:
+                self._handle = win32file.CreateFile(
+                    PIPE_NAME,
+                    win32file.GENERIC_READ | win32file.GENERIC_WRITE,
+                    0,
+                    None,
+                    win32file.OPEN_EXISTING,
+                    0,
+                    None,
+                )
+                return
+            except Exception as e:
+                code = getattr(e, "winerror", None)
+                if code is None and e.args:
+                    code = e.args[0]
+                # 231=ERROR_PIPE_BUSY：插件连接间有约 50ms 重建窗口
+                if code in (2, 231) and time.time() < deadline:
+                    time.sleep(0.1)
+                    continue
+                raise
 
     def close(self) -> None:
         if self._handle is not None:

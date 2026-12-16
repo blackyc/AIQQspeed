@@ -9,5 +9,9 @@ echo ============================================
 echo.
 powershell -NoProfile -Command "Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" | Where-Object { $_.CommandLine -like '*qqracing*bridge*server*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
 timeout /t 1 >nul
-".venv\Scripts\python.exe" -m qqracing.bridge.server
+if exist ".venv\Scripts\python.exe" (
+    ".venv\Scripts\python.exe" -m qqracing.bridge.server
+) else (
+    python -m qqracing.bridge.server
+)
 pause
