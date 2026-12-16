@@ -1,5 +1,0 @@
-path: C:/Users/tabe/Desktop/AIQQspeed/labeling/dataset/derived/seg
-train: images/train
-val: images/val
-names:
-  0: road

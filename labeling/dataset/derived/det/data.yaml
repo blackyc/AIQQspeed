@@ -1,6 +1,0 @@
-path: C:/Users/tabe/Desktop/AIQQspeed/labeling/dataset/derived/det
-train: images/train
-val: images/val
-names:
-  0: road
-  1: car_self

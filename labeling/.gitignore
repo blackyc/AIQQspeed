@@ -1,4 +1,0 @@
-# 数据与产出不进版本库（体积大、可重建）
-dataset/images/
-dataset/labels/
-exports/

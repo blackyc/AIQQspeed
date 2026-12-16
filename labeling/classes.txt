@@ -1,7 +1,0 @@
-road
-curb
-wall
-car_self
-speed_hud
-map_panel
-nitro_hud

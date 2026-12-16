@@ -1,119 +1,115 @@
-# AIQQspeed — AI 挑战 QQ飞车离线世界纪录
+# QQ飞车 AI 驾驶（AIQQspeed）
 
-用程序化输入 + 纯视觉观测，跑出世界纪录级别的自动驾驶策略。
-目标地图：**秋名山**（最终）；练功图：**老街管道**（1 圈，本机记录 `00'30"97`）。
+> 状态（2026-12-16）：**纯视觉 + 模仿学习（BC/IL）路线已停用，项目全面转向内存方案，准备重构。**
+> 旧代码、模型、数据集与标注工程已清理；本仓库只保留内存采样/分析工具、提权输入桥、少量历史文档与示例图。
 
-> 原则：**不读不写游戏内存**，只用画面 + 键盘。所有改动可一键还原（F12 全释放、进程可停）。
+## 当前目录
 
----
-
-## 现状（2026-12-14 审计后重写）
-
-| 能力 | 状态 | 实测依据 |
-|---|---|---|
-| 游戏进程/窗口/权限 | ✅ | `GameApp.exe` 管理员运行，客户区 1280×800 |
-| 提权驱动桥 + SendInput | ✅ | 48Hz 闭环，注入延迟中位 7~9ms |
-| 抓帧（OBS vcam / mss / 桥） | ✅ | 60.0fps，grab 15.5ms，脏帧 0/721 |
-| 房间重建 / 自动开赛 | ✅ | `qqracing/race.py` + `tools/race_loop.py` |
-| 阶段识别（room/race） | ⚠️ | 实况可用；**回放里 `race_score` 恒 ≈1.0**，不能当质量分 |
-| **圈速测量** | ❌→🔧 | 曾用「HUD 出现/消失 + 标定偏移」；标定文件被清后静默变 0，产出假纪录 26.91。已加守卫：未标定即返回 `None` |
-| **HUD 计时器直读** | 🔧 | 字形库可自举（10 类/12606 样本），但簇→数字映射待修；验收标准 = 4 段录像末帧读 30.97/33.65/36.13/31.26 |
-| **速度读数** | ❌ | 模板 `speed_digits.npz` 被删 → `read_speed()` 恒 `None`（12/12 帧）。字形定位本身正常 |
-| 完赛判定 | 🔧 | 目标改为「计时器冻结 ≥0.5s」；撞墙不会让计时器停，从结构上防伪造 |
-| **60fps 动作标签** | ✅ | **主通道 = 自己的输入**：`record_demo.py` 已改为 60Hz 帧 + 120Hz 按键事件流（独立线程），零 OCR 风险 |
-| 回放面板解码 | ⚠️ | 面板定位成功（2283 帧 0 失败）但**标签不可靠**：绝对阈值不可移植、高亮闪烁空洞中位 61 帧、8 键坐标偏 10~22px。只作粗校验 |
-| 4 段回放（几何参照） | ✅ | 圈速 30.97/33.65/36.13/31.26，已全部灌入 `ref_3097/3126/3365/3613`，只用其线路/曲率/速度剖面 |
-| 掩码/状态缓存 | ❌ | `data/cache` 不存在 → 默认 `--mask` 下列表为 0 样本，`train_bc` 直接退出 |
-| 路面分割 seg_v2 | ⚠️ | **仅 1 类 road**，65 训/11 验，mAP50 .965（小验证集，跨域未验） |
-| 只在回放上验证过 | — | 训练帧带回放面板，实况帧无 → 域差未评估 |
-| 行为克隆（端到端） | ❌ | 16+ 次训练全部第一个弯撞墙：单轨迹无偏离覆盖 + 输入池化到 2×3 + 时序按帧序号 |
-| 自博弈闭环 | ⏸ | **已暂停**。奖励=ORB 进度（预研 ρ≈0.31）+ 假圈速，等于用噪声选模型 |
-| 只读内存 | ❌ | ACE 拦截，`ReadProcessMemory` 一律 err=5。已明确放弃 |
-| PyTorch / CUDA | ✅ | torch 2.14.1+cu130，4070S；yolo11n@640 全流程 7.4ms |
-
-图例：✅ 可用 ｜ ⚠️ 可用但有前提 ｜ 🔧 在做 ｜ ❌ 当前不可用 ｜ ⏸ 暂停
-
-**一句话**：硬件与输入链路是好的；**量具坏了、标签来源选错了**（去解码屏幕，而不是记录自己的输入）。
-现在标签走"桥上 120Hz 事件流"，模仿学习（IL）才有干净的地基。
-
----
-
-## 目录
-
-```
-qqracing/
-  game/window.py        窗口定位、切前台、客户区坐标
-  controller/keyboard.py SendInput 扫描码（唯一输入出口，F12 硬停止）
-  bridge/               提权常驻桥（127.0.0.1:19191）+ 客户端 + 热加载任务
-  vision/capture.py     mss 抓帧        vision/obs.py      OBS vcam/录制
-  vision/guard.py       采集健康守卫     vision/ui.py       阶段判别
-  vision/road.py        走廊追踪         vision/road_state.py 4 维隐藏状态
-  vision/speed_ocr.py   速度数字（模板缺失，需重建）
-  vision/ocr.py         WinRT OCR（对这套字体不准，仅作兜底）
-  vision/keypanel.py    回放面板读取（Otsu 阈值 + 闪烁修补；仅粗校验）
-  lap.py                圈速计时（现要求标定，否则不出数）
-  bc/data.py            数据集：帧窗 + 动作 + 掩码
-  race.py / runner.py   开赛 / 跑圈执行器
-tools/
-  record_demo.py        ★ 人工录制：60Hz 帧 + 120Hz 按键事件流（IL 标签主通道）
-  ingest_replay.py      ★ 回放 MKV → 标准数据集（几何参照；动作标签不可信）
-  extract_keys_mkv.py   面板键位提取（仅粗校验）
-  hud_digit_bank.py     HUD 数字字形库自举（k-means + 时钟自标号）
-  build_speed_templates.py  速度字形模板（需重跑）
-  build_mask_cache.py   掩码缓存（需重跑）
-  evolve.py / selfplay.py   自博弈闭环（已暂停，见 v4 路线）
-  score_run.py          进度评分（ORB，不可靠，仅作参考）
-  train_bc.py / drive_bc.py 端到端 BC（实验性）
-labeling/               X-AnyLabeling 标注层（独立上下文）
-docs/                   见下方索引
+```text
+AIQQspeed/
+├─ qqracing/
+│  ├─ bridge/          # 提权桥（127.0.0.1:19191）：键盘/鼠标输入、截图、热加载 task
+│  ├─ controller/      # SendInput 键盘控制器（带焦点安全检查）
+│  ├─ game/            # 窗口查找、前台/客户区信息
+│  ├─ mem/             # CE 桥客户端（CE_MCP_Bridge_v99，内核读内存）
+│  ├─ tasks/           # 桥热加载任务：mem_probe/mem_scan/mem_diag/mem_debug/ace_probe/type_text
+│  ├─ vision/capture.py# 仅保留截图抓帧工具（mss），不是驾驶视觉模型
+│  ├─ race.py          # 比赛流程：开始/离开比赛、in_race 判定
+│  └─ __init__.py
+├─ tools/
+│  ├─ rs_mcp.py        # ReverseSword MCP (127.0.0.1:13337) JSON-RPC 封装
+│  ├─ live_record.py   # 实时采样：截图帧 + 按键真值 + 内存轨迹（已改为纯内存）
+│  ├─ analyze_trace.py # 内存轨迹离线分析
+│  ├─ dump_map_table.py# 导出地图名表（Top-Kart.dll 静态内存）
+│  ├─ sav_parse.py / sav_report.py / sav_probe.py  # .sav 离线轨迹解析/统计
+│  ├─ resolve_classes.py / syscall_probe.py / dup_probe.py / elev_probe*.py
+│  ├─ match_probe.py / memtest.py / ace_toggle.py / capture.py / click.py
+├─ data/               # 运行数据（.gitignore 忽略），仅保留少量内存参考样本
+│  ├─ reports/map_table.json
+│  ├─ reports/live_trace_20261215_150627.jsonl (+_analysis.json)
+│  ├─ reports/sav_summary.json / sav_*.json / frames_putong.jsonl / frames_cheshen.jsonl
+│  └─ track/sav_kinematics.json
+├─ assets/examples/    # 示例说明图（见下）
+├─ docs/
+│  ├─ 内存解析-地图与坐标.md   # 当前路线核心资料
+│  └─ history/                # 旧视觉/IL/标注/训练文档（历史归档）
+├─ key_hud.py / key_overlay.py / key_mapping.json  # 按键 HUD/叠加层
+├─ start_bridge.bat / start_bridge_admin.bat        # 提权桥启动脚本
+└─ README.md
 ```
 
----
+## 示例说明图（assets/examples/）
 
-## 启动
+| 文件 | 说明 |
+| --- | --- |
+| `gameplay_laojie.png` | 老街管道实机画面（1280×800，HUD/计时/小地图/速度表） |
+| `memory_trace.png` | 内存采样轨迹示例：`live_trace_20261215_150627.jsonl` 的底盘 x-z 轨迹与速度曲线 |
+| `key_mapping.jpg` | 按键功能与第一/第二按键对照表 |
+| `vision_road_overlay.jpg` | 旧视觉方案：道路掩码绿色覆盖 + 车道线/曲率调试叠加 |
+| `vision_guide_sheet.png` | 旧视觉方案：6 格道路感知调试图（含格纹/漂移/桥/终点） |
+| `vision_minimap_sheet.png` | 旧视觉方案：多帧小地图裁剪 |
 
-```bat
-:: 1) 以管理员启动驱动桥（游戏是 admin 权限，必须提权）
-start_bridge_admin.bat
-:: 2) 探针
-.venv\Scripts\python.exe -m qqracing.cli probe
+这些视觉图片仅作失败路径的记录，不再作为驾驶输入。
+
+## 失败的路径（为什么放弃视觉 + IL）
+
+### 1. 纯视觉道路感知
+- 分割模型 `seg_v2` 只训练了 `road` 单类，管道、墙、碰撞边界没有独立类别；实车中管道/直角弯识别差。
+- 视觉估计的道路偏移/曲率与真实转向相关性很弱（bend 与 steer 相关系数约 -0.12~+0.02），道路特征在底部行饱和。
+- HUD 遮挡不完整（左下速度/按键区域有未遮像素），存在标签泄漏风险。
+- 小地图/画面分辨率 640×400~1280×800，重投影与域差异大；视觉延迟与遮挡导致控制滞后。
+
+### 2. 模仿学习（BC / IL）
+- 训练数据 `ref_*` 来自 4 段 60fps 回放，标签由左下按键面板 OCR 生成（`label_trusted=false`），旧管线存在严重丢键/键位错误；重标注后仍有风格差异（如 `ref_3613` 用 W 当油门、以右弯为主的 grip 跑法）。
+- 修正标签后 20 epoch 全量模型在留出 `ref_3613` 上 steer MAE 0.2585，**差于零基线 0.2356**；长训后训练集拟合极好但留出实车 `run_172809` MAE 0.0918、转向符号正确率 0.879，直行误转向仍 4.5%。
+- 实车闭环：纯 IL 直冲撞墙；加视觉残差、脉冲转向、转向 EMA、卡墙脱困状态机后，run7 首圈 1:22（5 次复位），run13 3:20，run15 2:01；参考圈速约 32.89s。
+- 结论：感知量具不可靠 + 跨风格/跨玩家泛化差 + 闭环误差累积，继续堆 IL/DAgger/CMA-ES 收益低。
+
+### 3. 其他尝试
+- DAgger、CMA-ES 参数搜索、three.js 数字孪生评估：仅做过工具/可行性评估，未形成可用闭环。
+- X-AnyLabeling 标注流程：已卸载，`labeling/` 已删除。
+- VFS 资源格式探测：`data.vfs` 为 `vfs ` 头 + `daeh` 块（u64 hash + u32 size + zlib），块起点 `offset ≡ 156 (mod 256)`，块间 256 对齐零填充；内含 Gamebryo NIF（Version 20.2.5.27）、目录/道具块与 17.6MB Lua 5.4 字节码；`Top-Kart.dll` 含 `Data/Map/Common Map/Map%02d/...` 路径模板与 `NiKFMTool::LoadFile`。尚未完成完整提取，后续若需要赛道几何可继续。
+
+## 内存方案已知事实
+
+详见 `docs/内存解析-地图与坐标.md`。要点：
+- 游戏进程 `GameApp.exe` 为 elevated；普通 `ReadProcessMemory` 被 ACE 拒绝（err=5），ReverseSword MCP（CE 内核读）与提权桥可用。
+- `CChassisSimulator + 0x88`：x, y, z（float32×3）。
+- `CCoreKart + 0x124`：速度相关 float 组；`+0x4B0`：四轮点（每轮 12 字节）。
+- `CCoreKartCollision`、`CDriftCenter`、`CCarMotorControl`、`CPointKartTrack` 已定位过实例/偏移（PID 10580 时）。
+- 地图名表静态地址 `0xD896C9D8`（118 项），已导出 `data/reports/map_table.json`。
+- `.sav` 轨迹：stride 230/218，坐标槽 +60/+64/+68，速度 +72/+76；`frames_putong.jsonl` / `frames_cheshen.jsonl` 为离线帧轨迹。
+- `live_trace_20261215_150627.jsonl`：160 样本的同步采样（坐标/速度/轮点/碰撞/漂移/电机/赛道 + 截图帧字段）。
+- 地址随游戏重启变化（PID/模块基址/堆地址）；重构第一步是建立稳定的模块基址 + RVA/特征码定位，而不是硬编码旧 PID 地址。
+
+## 运行方式（保留工具）
+
+```powershell
+# 1) 提权桥（管理员，raw TCP 19191）
+.\start_bridge_admin.bat
+# 2) ReverseSword MCP（127.0.0.1:13337）由 MCP 客户端启动/保持
+# 3) 采样（需先重定位地址，默认地址仅对应旧 PID 10580）
+.\.venv\Scripts\python.exe tools\live_record.py --seconds 30 --hz 10 --no-drive --tag manual
+# 4) 离线分析
+.\.venv\Scripts\python.exe tools\analyze_trace.py data\reports\live_trace_<tag>_<stamp>.jsonl
+# 5) 地图表
+.\.venv\Scripts\python.exe tools\dump_map_table.py --pid <PID>
+# 6) .sav 离线解析
+.\.venv\Scripts\python.exe tools\sav_report.py --help
 ```
 
-按键：`F12` = 硬停止（立刻释放所有按键）。
+桥热加载任务示例（通过 19191 JSON-lines）：`cmd=task, task=mem_probe / mem_scan / mem_diag / mem_debug / ace_probe / type_text`。
 
-### 常用离线命令
+## 下一步（重构计划）
 
-```bat
-:: 回放灌数据（每段 8 秒）
-.venv\Scripts\python.exe -m tools.ingest_replay --video "C:/Users/tabe/Videos/xxx.mkv" --name ref_3097 --lap 30.97
+1. **内存符号化**：基于 `Top-Kart.dll` 基址 + 偏移/RVA 或特征码扫描重定位 `CChassisSimulator` / `CCoreKart` / 碰撞 / 漂移 / 电机 / 赛道点，去掉硬编码 PID 地址。
+2. **状态采集统一**：用内存状态替换视觉状态（位置、速度、朝向、轮点、碰撞、漂移、氮气、赛道进度、checkpoint）。
+3. **参考线与控制**：从 `CPointKartTrack`/赛道点或 VFS 赛道几何构建中心线，先实现稳定完赛控制器，再优化圈速（目标接近参考 32.89s）。
+4. **数据与验证**：保留提权桥 60fps 真值录制；用 `sav` 离线轨迹与 `live_trace` 做回归验证。
+5. **保持输入层不变**：提权桥（SendInput/点击/截图）继续作为唯一输入通道，所有策略通过桥下发按键。
 
-:: 键位提取
-.venv\Scripts\python.exe -m tools.extract_keys_mkv --video "...mkv" --out data/demos/ref_3097/keys.jsonl
+## 环境
 
-:: 字形库自举
-.venv\Scripts\python.exe -m tools.hud_digit_bank --video "...mkv" --max-frames 2400
-```
-
----
-
-## 边界
-
-- 只读遥测，不写游戏内存、不改物理参数、不动文件与存档。
-- 不用于线上对局；仅本地离线单机。
-- 所有实验有超时与中止路径，异常必释放全部按键。
-- **成绩只认可信量具**：未校准、未冻结判完赛、录像目录缺失 → 不写 `best.json`。
-
----
-
-## 文档索引
-
-| 文档 | 内容 |
-|---|---|
-| `docs/技术路线-v4.md` | **现行路线**：量具优先 + 逆向感知 + **模仿学习（IL）为主** + 真机搜索 |
-| `docs/训练计划-v4.md` | **现行计划**：D0~D6 阶段、数据量、命令、验收数字、超参 |
-| `docs/审计报告-2026-12-14.md` | 审计：度量失效清单、数据资产盘点、假纪录 26.91 的成因、复现命令 |
-| `docs/技术路线-v3.md` | 已被 v4 取代（大方向仍可参考，但度量与数据层是空的） |
-| `docs/状态汇报-给规划用.md` | v3 时代的现状汇报（历史证据，仍有效） |
-| `docs/demo_timing_analysis.md` | 演示时序/动作粒度分析（自动生成） |
-| `docs/matching_prestudy.md` | ORB vs 颜色直方图对齐预研（自动生成，ORB 不可用的依据） |
-| `docs/history/` | 更早的归档方案 |
+- Windows + Python `.venv`（已安装 opencv-python、numpy、mss、pywin32 等）。
+- 游戏窗口 `GameApp` 1280×800；需要管理员权限的提权桥。
+- 历史文档见 `docs/history/`，当前内存资料见 `docs/内存解析-地图与坐标.md`。
